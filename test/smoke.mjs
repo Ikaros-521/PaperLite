@@ -832,5 +832,55 @@ ok(fakeBegin.html.includes('内文'), '后接的真实环境照常渲染');
   ok(neg.html.includes('margin-top:-3.99px'), '负的 \\vspace 类长度仍按原值出（夹取只砍极端）');
 }
 
+// ---------- \IfFileExists 与「图缺失」占位框（arXiv 模板的 \paperfig 写法） ----------
+{
+  const docOf = body => '\\documentclass{article}\n\\begin{document}\n' + body + '\n\\end{document}\n';
+  // 以前落到「不支持的命令」：\IfFileExists 被当纯文本排进正文，嵌套的备用支连同图一起被吞
+  const paperfig = String.raw`\newcommand{\paperfig}[2]{%
+  \begin{figure}[htbp]
+    \centering
+    \IfFileExists{figures/#1.png}{\includegraphics[width=0.95\linewidth]{figures/#1.png}}{%
+      \IfFileExists{figures/#1.jpg}{\includegraphics[width=0.95\linewidth]{figures/#1.jpg}}{%
+        \fbox{\parbox[c][0.85in][c]{0.9\linewidth}{\centering\small{\ttfamily [fig:\detokenize{#1}]}}}%
+      }%
+    }%
+    \caption{#2}\label{#1}%
+  \end{figure}%
+}`;
+  const r = renderLatex(docOf(paperfig + '\nIntro.\n\n\\paperfig{arch}{The architecture}\n\nAfter the figure.\n\\ref{arch}'), {});
+  ok(!r.warnings.some(w => /IfFileExists|parbox|detokenize/.test(w.msg)), '图探测宏不再报不支持的命令: ' + r.warnings.map(w => w.msg).join(' | '));
+  ok(!r.html.includes('IfFileExists'), '命令名不泄漏进正文');
+  const fig = (r.html.match(/<figure[\s\S]*?<\/figure>/) || [''])[0];
+  ok(fig.includes('<img class="includegraphics if-file" src="figures/arch.png"') && fig.includes('data-if-file="1"'), '存在支的图作为待判定的探测图输出');
+  ok(/data-if-missing="[^"]*src=&quot;figures\/arch\.jpg&quot;/.test(fig), '不存在支（下一层探测）存进 data-if-missing');
+  ok(/data-if-missing="[^"]*parbox[^"]*width:90%/.test(fig), '最内层占位框：\\parbox 的宽度折成百分比而不是泄漏成正文');
+  ok(!fig.includes('parbox['), '占位框里不再出现 \\parbox 的参数原文');
+  ok(fig.includes('图&nbsp;1：The architecture'), '题注照常编号');
+  ok(r.html.includes('图&nbsp;1'), 'macro 内的 \\label 仍能被 \\ref 解析成编号');
+
+  // 宏体整个是块级环境：不能被外层裹进 <p>（浏览器会在 <figure> 前把 <p> 断开，尾巴悬空）
+  ok(!/<p[^>]*>\s*<figure/.test(r.html), '块级宏体不包进段落');
+  ok(/<\/figure>\s*<p[^>]*>[^<]*After the figure\./.test(r.html), '紧跟宏调用的正文段落结构完整');
+  ok(!/<[a-z]+ [^>]*data-off="\d+"[^>]*data-off="/.test(r.html), '同一标签不被注两次 data-off（宏层 + 环境层）');
+
+  // 非图片用途：同步渲染判不了文件是否存在，按「存在」走真支并明说是近似
+  const pkg = renderLatex(docOf(String.raw`\IfFileExists{local.sty}{\usepackage{local}}{}`), {});
+  ok(pkg.warnings.some(w => w.kind === 'command' && w.line === 2 && /IfFileExists/.test(w.msg)), '非图片分支给出近似提示而不是「不支持」: ' + pkg.warnings.map(w => w.msg).join(' | '));
+  ok(!pkg.html.includes('usepackage'), '真支里的 \\usepackage 照常被吞掉');
+
+  // \parbox / \detokenize / \nocite 单独出现
+  const misc = renderLatex(docOf(String.raw`A \parbox{5cm}{wide text} B \detokenize{a_b} C \nocite{x,y} D`), {});
+  ok(!misc.warnings.length, 'parbox/detokenize/nocite 不再报不支持: ' + misc.warnings.map(w => w.msg).join(' | '));
+  ok(misc.html.includes('class="parbox" style="display:inline-block;vertical-align:top;width:189px'), '绝对宽度经 texDimCss 折算（5cm=189px）');
+  ok(misc.html.includes('wide text') && misc.html.includes(' a_b '), '参数按内容输出，不泄漏命令原文');
+  ok(!misc.html.includes('x,y'), '\\nocite 的文献键不泄漏成正文');
+
+  // 没有假分支 / 参数残缺：退化成普通探测图或按不支持处理，不抛错
+  const noElse = renderLatex(docOf(String.raw`\IfFileExists{a.png}{\includegraphics{a.png}}`), {});
+  ok(noElse.html.includes('src="a.png"') && !noElse.html.includes('data-if-missing'), '只有真支：没有假分支就没有备用内容');
+  const broken = renderLatex(docOf(String.raw`\IfFileExists{a.png}`), {});
+  ok(!!broken.html, '参数残缺不抛错');
+}
+
 console.log(`\n结果: ${pass} 通过, ${fail} 失败`);
 process.exit(fail ? 1 : 0);

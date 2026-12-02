@@ -52,17 +52,21 @@ export default function PreviewPane({
     const cache = imgCacheRef.current;
     if (cache && cache.sig === sig && cache.done) {
       // 复用：innerHTML 换新了 <img> 节点，src 还得重新指到仍有效的 URL 上；
-      // 路径标记也要补，否则下一轮 effect 会把 blob: 当外部 scheme 跳过
+      // 路径标记也要补，否则下一轮 effect 会把 blob: 当外部 scheme 跳过。
+      // 上一轮判为「不存在」的 \IfFileExists 探测图同样要重放替换——否则备用支
+      // 随 innerHTML 一起没了，图又变回一张破图
       for (const img of images) {
         const o = original_(img); const u = o && cache.urls.get(o);
         if (u) { img.setAttribute('data-graphics-source', o); img.src = u; }
+        else if (o && cache.missing.has(o)) swapIfMissing(img);
       }
       return undefined;
     }
     // 换一批资产：先释放上一轮的 blob 与 pdf 文档
     if (cache) { cache.urls.forEach(u => { if (u.startsWith('blob:')) URL.revokeObjectURL(u); }); cache.tasks.forEach(task => task.destroy()); }
     const urls = new Map(), tasks = [], pending = [], byName = new Map();
-    imgCacheRef.current = { sig, urls, tasks, done: false };
+    const missing = new Set();   // 判定为「文件不存在」的原路径：复用缓存的那一轮要重放替换
+    imgCacheRef.current = { sig, urls, tasks, missing, done: false };
     const resolve = async name => {
       const parts = name.replace(/\\/g, '/').replace(/^\.\//, '').split('/');
       if (parts.some(p => !p || p === '..')) return null;
@@ -107,9 +111,56 @@ export default function PreviewPane({
       if (cancelled) { URL.revokeObjectURL(url); return null; }
       return url;
     })().then(u => { if (u && !cancelled) urls.set(original, u); return u; });
+    // \IfFileExists{图}{\includegraphics…}{备用} 的判定落地点：引擎把两支都交给了产物，
+    // 文件在就显示图，不在就把 <img> 原地换成备用支。备用支里嵌的下一层探测图
+    // （arXiv 模板的 \paperfig 逐个试扩展名）是刚插进 DOM 的，不在本轮开头的 images
+    // 快照里——递归交给同一份 byName 解析，于是逐层落到能找到的那一层。
+    // 解析一个探测图：命中就显示并记 URL（下一轮复用缓存时直接装回），落空才替换。
+    const resolveProbe = img => {
+      const o = original_(img);
+      if (!o) return;
+      img.setAttribute('data-graphics-source', o);
+      let job = byName.get(o);
+      if (!job) { job = build(o); byName.set(o, job); }
+      job.then(u => {
+        if (cancelled) return;
+        if (u) { missing.delete(o); img.src = u; return; }
+        if (!img.getAttribute('data-if-missing')) return;
+        missing.add(o);
+        // 只留备用支的子节点：多包一层 <div> 会改变 figure 的 flex/居中排版
+        const host = document.createElement('div');
+        host.innerHTML = img.getAttribute('data-if-missing');
+        const nested = Array.from(host.querySelectorAll('img.includegraphics.if-file'));
+        img.replaceWith(...host.childNodes);
+        // 备用支里没有别的图时，这一层到此落定；有则继续解析，并计入本轮的落定判定
+        for (const next of nested) {
+          const no = original_(next);
+          if (!no) continue;
+          let nj = byName.get(no);
+          if (!nj) { nj = build(no); byName.set(no, nj); pending.push(nj.catch(() => null)); }
+          resolveProbe(next);
+        }
+      }, () => {});
+    };
+    const swapIfMissing = img => {
+      // 复用缓存那一轮没有可等的结果，直接按上一轮的结论替换；备用支若还嵌着探测图，
+      // 交给 resolveProbe（它能从 urls 里直接取回上一轮已知的落点）
+      if (!img.getAttribute || !img.getAttribute('data-if-missing')) return;
+      const o = original_(img);
+      const u = o && urls.get(o);
+      if (u) { img.src = u; return; }
+      if (!o || !missing.has(o)) return;
+      const host = document.createElement('div');
+      host.innerHTML = img.getAttribute('data-if-missing');
+      const nested = Array.from(host.querySelectorAll('img.includegraphics.if-file'));
+      img.replaceWith(...host.childNodes);
+      nested.forEach(resolveProbe);
+    };
     for (const img of images) {
       const original = original_(img);
       if (!original) continue;
+      // \IfFileExists 的探测图：落空时要换成备用支，交给 resolveProbe
+      if (img.getAttribute('data-if-file')) { resolveProbe(img); continue; }
       img.setAttribute('data-graphics-source', original);
       let job = byName.get(original);
       if (!job) { job = build(original); byName.set(original, job); }

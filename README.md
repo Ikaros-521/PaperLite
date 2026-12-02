@@ -264,6 +264,8 @@ Pages 是纯静态托管，`fetch('/api/health')` 会 404，应用据此把引�
 
 浮动体：`figure/figure*/table/table*` + `\includegraphics`（`width=0.8\textwidth` 与 base64）、`\caption` 自动编号、三线表
 
+条件与盒子：`\IfFileExists{文件}{存在}{不存在}`——「存在」支是 `\includegraphics` 探测扩展名的写法时（arXiv 模板的 `\paperfig` 逐个试 `.png/.pdf/.jpg/.jpeg` 即如此），预览会真的去项目里找文件：找到就显示图，找不到退到「不存在」支逐层落下去，全都没有就显示最内层的占位框；其余用途按「文件存在」走真支并给出近似提示。`\parbox`/`\minipage`（相对宽度折成百分比、绝对宽度折成 px）与 `\detokenize`（按字面输出，常用于占位框里原样打出 label）同样支持，宏体整个是块级环境（如 `\newcommand{\myfig}{\begin{figure}…\end{figure}}`）时不会被包进段落。
+
 > 未知命令/环境会被忽略并在状态栏「⚠ 警告」里列出，不会导致整篇渲染失败。需要完整 TeX 排版（自定义宏包、复杂 TikZ、双栏精确分页）时，用「下载 .tex」转 Overleaf / 本地编译即可。
 
 ## 已知限制

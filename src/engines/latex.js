@@ -56,12 +56,16 @@ function normUrl(u) {
 }
 
 // 给块级输出的根标签注入 data-off（源码绝对偏移），预览点击据此回跳源码行。
-// 占位符前缀（\u0000COLS\u0000 等）跳过，注到第一个真实标签；没有标签则原样返回
+// 占位符前缀（\u0000COLS\u0000 等）跳过，注到第一个真实标签；没有标签则原样返回。
+// 根标签已带 data-off 就不再注：宏体渲染成块时（外层注宏调用处、内层环境注 \begin 处）
+// 同一标签会被注两次，重复属性在 HTML 里无效——保留内层那份，它指向更具体的源头
 function withOff(html, off) {
   if (off == null) return html;
-  var m = String(html).match(/^((?:\x00[A-Z]+\x00)*)<([a-zA-Z][a-zA-Z0-9]*)/);
+  var m = String(html).match(/^((?:\x00[A-Z]+\x00)*)<([a-zA-Z][a-zA-Z0-9]*)([^<>]*)>/);
   if (!m) return html;
-  return m[1] + '<' + m[2] + ' data-off="' + off + '"' + String(html).slice(m[0].length);
+  // 根标签的属性段里已有 data-off：不再注（见上）
+  if (/\sdata-off=/.test(m[3])) return html;
+  return m[1] + '<' + m[2] + ' data-off="' + off + '"' + m[3] + '>' + String(html).slice(m[0].length);
 }
 
 // 真实的 \end{document}：逐字环境（verbatim/lstlisting/minted）内的字面出现不算——
@@ -1025,7 +1029,16 @@ function handleCommand(name, str, i, ctx, base, tokens, flushP) {
       // 同口径设深度上限，超限按空展开
       ctx.macroDepth = (ctx.macroDepth || 0) + 1;
       try {
-        return { next: pos, html: ctx.macroDepth > 12 ? '' : renderFlow(body, ctx, base + afterName, false, true) };
+        var mHtml = ctx.macroDepth > 12 ? '' : renderFlow(body, ctx, base + afterName, false, true);
+        // 宏体整个是一个块（\newcommand{\myfig}{\begin{figure}…\end{figure}}、以 \begin{center}
+        // 或 \section 开头）时按块交给外层：塞进 inlineBuf 会被外层裹进 <p>，浏览器解析
+        // <p><figure> 时在 <figure> 前把 <p> 断开，后面那句 </p> 悬空丢弃——紧跟在
+        // \myfig{…} 之后的正文段落结构就乱了。「首尾都是块级标签」才这样判，
+        // 两头有行内内容（\textbf{…} 等）的宏照旧按行内处理
+        var mTrim = mHtml.trim();
+        var mBlock = /^<(?:figure|div|center|table|ul|ol|dl|blockquote|pre|h[1-6]|section|p|hr)\b/i.test(mTrim)
+          && /<\/(?:figure|div|center|table|ul|ol|dl|blockquote|pre|h[1-6]|section|p)>$/i.test(mTrim);
+        return { next: pos, html: mHtml, block: mBlock };
       } finally { ctx.macroDepth--; }
     }
   }
@@ -1083,6 +1096,37 @@ function handleCommand(name, str, i, ctx, base, tokens, flushP) {
     case 'texttt': g1 = G(afterName); if (!g1) return null; return { next: g1.end + 1, html: '<code>' + renderFlow(g1.text, ctx, base + g1.start, false, true) + '</code>' };
     case 'mbox': case 'hbox': g1 = G(afterName); if (!g1) return null; return { next: g1.end + 1, html: '<span class="mbox">' + renderFlow(g1.text, ctx, base + g1.start, false, true) + '</span>' };
     case 'fbox': g1 = G(afterName); if (!g1) return null; return { next: g1.end + 1, html: '<span class="fbox">' + renderFlow(g1.text, ctx, base + g1.start, false, true) + '</span>' };
+    // \parbox[位置][高度][内高]{宽度}{内容}：定宽的段落盒子。宽度的三种写法都折成百分比
+    // （\linewidth/\textwidth/\columnwidth 的 0.9 → 90%），绝对长度走 texDimCss。
+    // 「图缺失」占位框、并排小段落、表格单元里的多行文字都靠它；以前落到「不支持的命令」，
+    // 四个参数被当纯文本泄漏进正文。
+    case 'parbox': case 'minipage': {
+      var pbPos = afterName;
+      // 0–3 个可选参数：位置(v/c/t/b)、总高、内高；minipage 的是 [位置]{宽度} + 可选[高度]
+      while (true) {
+        var pbO = readOpt(str, pbPos);
+        if (!pbO) break;
+        pbPos = pbO.closeIdx + 1;
+      }
+      g1 = G(pbPos); if (!g1) return null;
+      g2 = G(g1.end + 1); if (!g2) return null;
+      // 宽度：相对宽度（0.9\linewidth / \textwidth）折成百分比，与 \includegraphics 同一套换算；
+      // 绝对长度交给 texDimCss（自带夹取）；认不出就不限宽，总比把宽度当正文排出来强
+      var pbRaw = g1.text.trim();
+      var pbFrac = pbRaw.match(/^([\d.]*)\\(linewidth|textwidth|columnwidth)$/);
+      var pbCss = pbFrac ? Math.min(100, Math.max(0, (pbFrac[1] === '' ? 1 : parseFloat(pbFrac[1])) * 100)) + '%' : texDimCss(pbRaw);
+      var pbStyle = pbCss ? ' style="display:inline-block;vertical-align:top;width:' + pbCss + ';max-width:100%;"' : '';
+      return {
+        next: g2.end + 1,
+        html: '<span class="parbox"' + pbStyle + '>' + renderFlow(g2.text, ctx, base + g2.start, false, true) + '</span>'
+      };
+    }
+    // \detokenize{…}：参数按字面输出（不展开宏、_ 不当成下标）。「图缺失」占位框里
+    // 原样打出 label 名就是它；按纯文本排，只做最基础的排版替换
+    case 'detokenize': {
+      g1 = G(afterName); if (!g1) return null;
+      return { next: g1.end + 1, html: esc(g1.text.replace(/\\([{}%#&_$])/g, '$1').replace(/[{}]/g, '')) };
+    }
     case 'dots': case 'ldots': return { next: afterName, html: '\u2026' };
     case 'textsc': g1 = G(afterName); if (!g1) return null; return { next: g1.end + 1, html: '<span class="smallcaps">' + renderFlow(g1.text, ctx, base + g1.start, false, true) + '</span>' };
     case 'MakeLowercase': case 'MakeUppercase': {
@@ -1184,6 +1228,12 @@ function handleCommand(name, str, i, ctx, base, tokens, flushP) {
       // 目录/文献由应用自己的环境负责，这些开关不产出内容（可选参数一并吞掉）
       var so = readOpt(str, afterName);
       return so ? so.closeIdx + 1 : afterName;
+    }
+    case 'nocite': {
+      // \nocite{key,…} / \nocite{*}：把未引用的文献也列进参考文献表，本身不产出内容。
+      // 必选参数是文献键，不吞掉就会当正文泄漏出来
+      var nc = G(afterName);
+      return nc ? nc.end + 1 : afterName;
     }
     case 'href': {
       g1 = G(afterName); g2 = G(g1 ? g1.end + 1 : afterName);
@@ -1328,6 +1378,31 @@ function handleCommand(name, str, i, ctx, base, tokens, flushP) {
       // longtable 的分页标记：表体切分后残留的标记不产出内容
       return afterName;
     case 'item': return { next: afterName }; // 由列表环境处理，不应到这里
+    // \IfFileExists{文件名}{存在}{不存在}：近似预览是同步渲染，查不了磁盘。两支里只要
+    // 「存在」支是 \includegraphics 探测扩展名的写法（arXiv 类模板的 \paperfig 即如此：
+    // 嵌套四层依次试 .png/.pdf/.jpg/.jpeg），就把两支都交给产物——图上挂 data-if-file，
+    // 备用支的 HTML 存进 data-if-missing；PreviewPane 解析图片时文件在就显示图，不在就
+    // 原地换成备用支（嵌套时那又是一张待判定的图，于是逐层落到能找到的那一层）。
+    // 以前这里落到「不支持的命令」：宏体里的 \IfFileExists 被当纯文本排进正文，
+    // 而四层嵌套的备用支连同里面的图一起被整段吞掉——既报错又丢图。
+    case 'IfFileExists': {
+      g1 = G(afterName);
+      var gT = G(g1 ? g1.end + 1 : afterName);
+      var gF = G(gT ? gT.end + 1 : 0);
+      if (!g1 || !gT) return null;
+      var probe = expandMacros(gT.text, ctx.macros, 0).replace(/^\s+/, '');
+      if (/^\\includegraphics(?![A-Za-z])/.test(probe)) {
+        var ifMissing = gF ? ' data-if-missing="' + esc(renderFlow(gF.text, ctx, base + gF.start, false, true)) + '"' : '';
+        return {
+          next: gF ? gF.end + 1 : gT.end + 1,
+          html: '<img class="includegraphics if-file" src="' + esc(localAssetPath(g1.text.trim()) || normUrl(g1.text)) + '" alt="' + esc(g1.text.trim()) + '" data-if-file="1"' + ifMissing + ' />'
+        };
+      }
+      // 其余用途（条件加载宏包、按文件切换版式）同步判不了：按「文件存在」走真支，
+      // 并明说这是近似——静默选一支等于替用户改了文档
+      ctx.warn(t('render.ifFileApprox'), base + i, 'command');
+      return { next: (gF ? gF.end + 1 : gT.end + 1), html: renderFlow(gT.text, ctx, base + gT.start, false, true) };
+    }
     case 'includegraphics': {
       o1 = readOpt(str, afterName);
       g1 = G(o1 ? o1.closeIdx + 1 : afterName);
