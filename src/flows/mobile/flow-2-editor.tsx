@@ -45,7 +45,7 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import EditorPane from '../../components/EditorPane.jsx'
 import PreviewPane from '../../components/PreviewPane.jsx'
 import TablePanel from '../../components/TablePanel.jsx'
-import { collectLabels, collectBibKeys } from '../../projectIndex.js'
+import { collectAllLabels, collectBibKeys } from '../../projectIndex.js'
 import { PROVIDERS } from '../../citation.js'
 import { searchCitations } from '../../citationSearch.js'
 import { loadSnippets, saveSnippets, nextSnippetId, validateSnippetName } from '../../snippets.js'
@@ -147,7 +147,7 @@ function Screen1_SourceEditor({ tab }: { tab: MobileTab }) {
       if (!x.doc) continue
       const text = (x.doc as { getValue: () => string }).getValue()
       const src = x.id === tab.id ? '' : x.name
-      for (const l of collectLabels(text)) if (!seenL.has(l.key)) { seenL.add(l.key); labels.push({ key: l.key, src }) }
+      for (const l of collectAllLabels(text)) if (!seenL.has(l.key)) { seenL.add(l.key); labels.push({ key: l.key, src }) }
       for (const k of collectBibKeys(text)) if (!seenB.has(k.key)) { seenB.add(k.key); bibKeys.push({ key: k.key, src }) }
     }
     return { labels, bibKeys }

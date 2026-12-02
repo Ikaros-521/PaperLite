@@ -150,6 +150,26 @@ ok(lintLaTeX('Formula \\\\$x$').length === 0, '换行 \\\\ 后的行内公式 $x
 ok(lintLaTeX('Formula \\\\\\$100').length === 0, '换行 \\\\ 后跟随转义 \\$ 不误报');
 ok(lintLaTeX('set \\{1, 2, 3\\}').length === 0, '转义花括号 \\{ \\} 不影响环境括号深度');
 
+// 宏生成的标签：arXiv 模板把 figure 封成 \paperfig{标签}{题注}，标签名在调用处才出现。
+// 静态检查只看字面时，正文里所有 \ref{fig:…} 都被报成「未定义的引用」——而预览走宏展开是对的
+{
+  const paperfig = String.raw`\newcommand{\paperfig}[2]{\begin{figure}[htbp]\centering\IfFileExists{#1.png}{\includegraphics{#1.png}}{}\caption{#2}\label{#1}\end{figure}}
+\begin{document}
+\paperfig{arch}{The architecture}
+See \ref{arch} and \ref{fig:enc} and \ref{sec:x}.
+\newcommand{\subfig}[2]{\label{fig:#1}}
+\subfig{enc}{cap}
+\section{X}\label{sec:x}
+\end{document}`;
+  const macroDiags = lintLaTeX(paperfig).filter(d => d.kind === 'ref');
+  ok(macroDiags.length === 0, '宏调用生成的标签不再报「未定义的引用」: ' + macroDiags.map(d => d.msg).join(' | '));
+  ok(lintLaTeX(String.raw`\newcommand{\paperfig}[2]{\label{#1}}
+\paperfig{arch}{x}
+\ref{nothere}`).some(d => d.kind === 'ref' && /nothere/.test(d.msg)), '真正未定义的引用照报——不能为了消警告把检查废掉');
+  ok(lintLaTeX(String.raw`\newcommand{\m}[1]{\label{#1}}
+\m{a}`).some(d => d.kind === 'ref') === false, '只有宏生成标签、没有引用时不产出任何 ref 诊断');
+}
+
 // ---------- 排版语法：\documentclass[选项]{类} ----------
 console.log('== 排版语法（文档类与选项）==');
 const { readDocumentclass, resolveLayout } = await import('../src/engines/classLayout.js');

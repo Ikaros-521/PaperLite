@@ -26,7 +26,7 @@ import { renderMarkdownFull } from './engines/markdown.js';
 import { RENDER_MAX_SRC, RENDER_MAX_HTML, countOf, fmtSize, tooLargeResult, tooLargeHtmlResult, capHtmlResult, isHtmlBudgetTrip } from './previewBudget.js';
 import { lintLaTeX } from './engines/linter.js';
 import { collectIssues, currentCompileErrors, issueFingerprint } from './diagnostics.js';
-import { collectLabels, collectBibKeys } from './projectIndex.js';
+import { collectAllLabels, collectBibKeys } from './projectIndex.js';
 import { resolveMainDoc, hasDocumentclass, loadMainDocSetting, saveMainDocSetting, renameMainDocEntry, deleteMainDocEntry } from './mainDoc.js';
 import { collectUserCommands } from './completion.js';
 import { locateLineInSource, paragraphHeadAtLine, stripTexCommands } from './pdfSync.js';
@@ -281,7 +281,7 @@ export default function App() {
           } else if (isTex) {
             // source 留给主文档解析：磁盘上的主文档没打开时编译也要拿得到内容
             texFiles.push({ path, name: ent.name, source: text, isMain: hasDocumentclass(text), handle: ent.handle });
-            for (const l of collectLabels(text)) labels.push({ key: l.key, src: ent.name });
+            for (const l of collectAllLabels(text)) labels.push({ key: l.key, src: ent.name });
           } else {
             textFiles.push({ path, source: text, handle: ent.handle });
           }
@@ -307,7 +307,7 @@ export default function App() {
       if (!tb.doc) continue;
       const text = tb.id === activeId ? deferred : tb.doc.getValue();
       const src = tb.id === activeId ? '' : tb.name;
-      for (const l of collectLabels(text)) if (!seenL.has(l.key)) { seenL.add(l.key); labels.push({ key: l.key, src }); }
+      for (const l of collectAllLabels(text)) if (!seenL.has(l.key)) { seenL.add(l.key); labels.push({ key: l.key, src }); }
       for (const k of collectBibKeys(text)) if (!seenB.has(k.key)) { seenB.add(k.key); bibKeys.push({ key: k.key, src }); }
     }
     for (const l of folderIndex.labels) if (!seenL.has(l.key)) { seenL.add(l.key); labels.push(l); }

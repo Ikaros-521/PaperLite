@@ -5,6 +5,7 @@
 import { t } from '../i18n.js';
 import { resolveLayout } from './classLayout.js';
 import { forEachEnv } from '../texScan.js';
+import { macroLabels, scanMacroDefs } from '../projectIndex.js';
 
 // 未闭合环境栈的天花板：真论文几十层就已是异常文档，而栈深直接决定每次 \end
 // 错配的扫描代价，也决定末尾「未闭合」诊断条数。超出后不再入栈，只保留已报的错。
@@ -137,9 +138,16 @@ export function lintLaTeX(src) {
     if (noLab >= 0 && open >= noLab) continue;
     const close = clean.indexOf('}', open);
     if (close < 0) { noLab = open; continue; }
-    if (close > open) labels.add(clean.slice(open, close).trim());
+    if (close > open) {
+      const key = clean.slice(open, close).trim();
+      // 宏体里的 \label{#1} 不是标签：真正的名字在调用处（见 projectIndex.macroLabels）
+      if (!/#\d/.test(key)) labels.add(key);
+    }
     labRe.lastIndex = close + 1;
   }
+  // 宏生成的标签：\newcommand{\paperfig}[2]{…\label{#1}…} + \paperfig{fig:a}{…}
+  // 只看字面就会把正文里所有 \ref{fig:a} 报成未定义，而预览（走宏展开）显示正常
+  for (const l of macroLabels(clean, scanMacroDefs(clean))) labels.add(l.key);
   let bibRe = /\\bibitem(?![A-Za-z])/g, noBibOpt = -1, noBibArg = -1;
   while ((m = bibRe.exec(clean))) {
     let p = skipWs(clean, m.index + m[0].length);

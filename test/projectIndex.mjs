@@ -1,5 +1,5 @@
 /* 跨文件 \ref / \cite 索引：label 收集、bib key 解析、注释处理、补全上下文 */
-import { collectLabels, collectBibKeys, matchRefContext } from '../src/projectIndex.js';
+import { collectLabels, collectBibKeys, matchRefContext, scanMacroDefs, macroLabels, collectAllLabels } from '../src/projectIndex.js';
 
 let pass = 0, fail = 0;
 function ok(cond, msg) {
@@ -115,6 +115,88 @@ ok(c && c.segment === ' two', '逗号后含空白的片段如实返回（由 hin
   ok(res.length === 0, '一个都闭不上时不该产出键');
   const mixed = collectLabels('\\label{a} ' + '\\label{ '.repeat(20000));
   ok(mixed.length === 1 && mixed[0].key === 'a', '前面合法的 label 仍收到（游标不被后面的坏数据带偏）');
+}
+
+// ---- 宏生成的标签 ----
+// arXiv 一类模板把 figure 封成宏：标签名在调用处才出现，字面扫描只能看见宏体里的 \label{#1}
+console.log('\n== 宏生成的标签 ==');
+{
+  const paper = String.raw`\documentclass{article}
+\newcommand{\paperfig}[2]{%
+  \begin{figure}[htbp]\centering
+  \includegraphics{#1.png}\caption{#2}\label{#1}\end{figure}}
+\newcommand{\subfig}[3]{\begin{subfigure}{#1}\includegraphics{#2}\caption{#3}\label{fig:#2}\end{subfigure}}
+\newcommand{\myeq}[1]{\begin{equation}#1\label{eq:last}\end{equation}}
+\newcommand{\lbl}[2]{\label{#1:#2}}
+\newcommand{\named}[1]{\label{always}}
+\begin{document}
+\paperfig{arch}{The architecture}
+\subfig{0.4\linewidth}{encoder}{Encoder}
+\myeq{a=b}
+\lbl{sec}{intro}
+\named{whatever}
+\ref{arch} \ref{fig:encoder} \ref{eq:last} \ref{sec:intro} \ref{always}
+\end{document}`;
+  const macros = scanMacroDefs(paper);
+  ok(Object.keys(macros).sort().join(',') === 'lbl,myeq,named,paperfig,subfig', '宏定义全部扫出: ' + Object.keys(macros).sort().join(','));
+  ok(macros.paperfig.argc === 2 && macros.subfig.argc === 3 && macros.named.argc === 1, '参数个数');
+  const fromMacros = macroLabels(paper, macros).map(l => l.key);
+  ok(fromMacros.includes('arch'), '\\label{#1} → 调用的第一个实参');
+  ok(fromMacros.includes('fig:encoder'), '\\label{fig:#2} → 定串与参数拼接，且取的是第二个实参');
+  ok(fromMacros.includes('sec:intro'), '\\label{#1:#2} → 两个参数拼接');
+  ok(!fromMacros.includes('#1') && !fromMacros.some(k => /#\d/.test(k)), '产物里没有 #n 残留');
+  // 职责边界：标签全是定串（\label{eq:last}、\label{always}）的宏不归 macroLabels 管——
+  // 它们字面就在宏体里，collectLabels 本来扫得到；macroLabels 只管「名字来自参数」的
+  ok(!fromMacros.includes('eq:last') && !fromMacros.includes('always'), '定串标签不由 macroLabels 产出（避免与字面扫描重复）');
+  const callLine = paper.slice(0, paper.indexOf('\\paperfig{arch}')).split('\n').length;
+  ok(macroLabels(paper, macros).find(l => l.key === 'arch').pos === paper.indexOf('\\paperfig{arch}'),
+    'pos 指向正文里的宏调用（L' + callLine + '），不是导言里的定义');
+
+  // collectAllLabels：字面 + 宏生成，去掉字面集合里的 #1 假标签
+  const all = collectAllLabels(paper).map(l => l.key);
+  ok(!all.includes('#1') && !all.includes('#1:#2') && !all.includes('fig:#2'), '字面集合里的 #n 假标签被剔除');
+  // 参数生成的（arch/fig:encoder/sec:intro）来自 macroLabels；定串的（eq:last/always）来自字面扫描
+  ok(['arch', 'fig:encoder', 'eq:last', 'sec:intro', 'always'].every(k => all.includes(k)), '宏涉及的标签全部进入索引：参数生成的 + 定串的');
+  ok(all.filter(k => k === 'always').length === 1, '定串标签只留一条');
+
+  // 定义处不算调用：\newcommand{\paperfig}{…} 里的宏名紧跟在 { 后
+  const defOnly = String.raw`\newcommand{\paperfig}[2]{\caption{#2}\label{#1}}`;
+  ok(macroLabels(defOnly, scanMacroDefs(defOnly)).length === 0, '只有定义没有调用 → 不产出标签');
+
+  // 调用参数残缺 / 实参里嵌套花括号
+  const partial = String.raw`\newcommand{\paperfig}[2]{\label{#1}}
+\paperfig{onlyone}
+\paperfig{a{b}c}{cap}`;
+  const partialKeys = macroLabels(partial, scanMacroDefs(partial)).map(l => l.key);
+  ok(partialKeys.length === 1 && partialKeys[0] === 'a{b}c', '参数不够的调用不产出；实参含嵌套花括号照常取整个组: ' + JSON.stringify(partialKeys));
+
+  // 首参可选：缺省时用默认值，标签跟着默认值走
+  const optDefault = String.raw`\newcommand{\fig}[2][main]{\label{fig:#1}}
+\fig{cap} \fig[alt]{cap}`;
+  const optKeys = macroLabels(optDefault, scanMacroDefs(optDefault)).map(l => l.key);
+  ok(optKeys.join(',') === 'fig:main,fig:alt', '可选首参：缺省用默认值: ' + optKeys.join(','));
+
+  // 注释里的调用不算
+  const commented = String.raw`\newcommand{\paperfig}[2]{\label{#1}}
+% \paperfig{ghost}{x}
+\paperfig{real}{x}`;
+  ok(macroLabels(commented, scanMacroDefs(commented)).map(l => l.key).join(',') === 'real', '注释里的宏调用忽略');
+
+  // 病态输入：宏很多、调用很多时保持线性（每个宏名只扫一遍正文）
+  const many = String.raw`\newcommand{\m}[1]{\label{#1}}` + '\n' + Array.from({ length: 8000 }, (_, i) => '\\m{k' + i + '}').join('\n');
+  const t1 = Date.now();
+  const manyKeys = macroLabels(many, scanMacroDefs(many));
+  ok(manyKeys.length === 8000 && Date.now() - t1 < 400, '8000 次宏调用保持线性, got ' + (Date.now() - t1) + 'ms');
+  // 没有右界的坏文件：不会把余文反复重扫（水位线）。没有水位线时 2 万个就要 1.3s
+  const unterminated = String.raw`\newcommand{\m}[1]{\label{#1}}` + '\n' + '\\m{'.repeat(80000);
+  const t2 = Date.now();
+  macroLabels(unterminated, scanMacroDefs(unterminated));
+  ok(Date.now() - t2 < 400, '8 万个缺右界的调用保持线性, got ' + (Date.now() - t2) + 'ms');
+  // 缺右界的定义同理
+  const badDefs = '\\newcommand{\\m}[1]{\\label{#1}' + '\n'.repeat(1) + Array.from({ length: 20000 }, () => '\\newcommand{\\x}{').join('\n');
+  const t3 = Date.now();
+  scanMacroDefs(badDefs);
+  ok(Date.now() - t3 < 400, '2 万个缺右界的宏定义保持线性, got ' + (Date.now() - t3) + 'ms');
 }
 
 console.log(`\n结果: ${pass} 通过, ${fail} 失败`);
