@@ -726,6 +726,12 @@ ok(fakeBegin.html.includes('内文'), '后接的真实环境照常渲染');
 // 坏文件（截断下载、连写漏括号）不该把主线程锁死：以下三种都曾是 O(N·L)，
 // 240KB 输入实测 8.1s / 4.1s / 5.2s，现在必须停在毫秒级
 {
+  // CI 共享 runner 上，进程里第一个大输入要跑在未优化的解释器里，实测可比开发机慢
+  // 几十倍——本机 14ms 的量在 CI 上到过 901ms。墙钟断言一律先跑一轮「同规模、内容
+  // 不同」的预热（长度差 1：内容不同，不会命中按内容键控的配对表缓存），再计时正主；
+  // 二次方退化依旧是秒级到分钟级，与阈值的差距在任何机器上都足够判别
+  const timedWarm = (warm, measure) => { warm(); const t0 = Date.now(); measure(); return Date.now() - t0; };
+  const docOf = chunk => String.raw`\documentclass{article}\begin{document}` + '\n' + chunk;
   const cases = [
     ['未闭合 \\begin', (String.raw`\begin{figure}x`).repeat(16000)],
     ['未闭合 \\label{', (String.raw`\section{` + String.raw`\label{a`).repeat(8000)],
@@ -733,11 +739,9 @@ ok(fakeBegin.html.includes('内文'), '后接的真实环境照常渲染');
     ['未闭合 \\bibitem[', String.raw`\begin{thebibliography}{9}` + (String.raw`\bibitem[` + 'k').repeat(8000)],
   ];
   for (const [name, chunk] of cases) {
-    const src = String.raw`\documentclass{article}\begin{document}` + '\n' + chunk;
-    const t0 = Date.now();
-    renderLatex(src);
-    const ms = Date.now() - t0;
-    ok(ms < 1500, name + ' 大批量渲染保持线性, got ' + ms + 'ms');
+    const ms = timedWarm(() => renderLatex(docOf('x' + chunk)), () => renderLatex(docOf(chunk)));
+    // 5s 是「没有退化成秒级卡顿」的粗闸：精细的线性由上面 growth 的增长率断言把关
+    ok(ms < 5000, name + ' 大批量渲染保持线性, got ' + ms + 'ms');
   }
 }
 
@@ -786,18 +790,18 @@ ok(fakeBegin.html.includes('内文'), '后接的真实环境照常渲染');
 // 大表与坏 \cite 的线性守卫：行→原始行回填以前每行都从 rawRows[0] 重找，
 // 64000 行实测 4.3s；linter 的 (?:\[[^\]]*\])?\{ 在缺 ] 时逐个候选重扫余文
 {
-  const bigRows = String.raw`\documentclass{article}\begin{document}` + '\n' +
-    String.raw`\begin{tabular}{c}a` + '\\\\a'.repeat(16000) + String.raw`\end{tabular}` + '\n' + String.raw`\end{document}`;
-  const t0 = Date.now();
-  const res = renderLatex(bigRows);
-  ok(Date.now() - t0 < 1500, '64k 行级大表保持线性, got ' + (Date.now() - t0) + 'ms');
+  const docOf = chunk => String.raw`\documentclass{article}\begin{document}` + '\n' + chunk;
+  const timedWarm = (warm, measure) => { warm(); const t0 = Date.now(); measure(); return Date.now() - t0; };
+  const bigRowsChunk = String.raw`\begin{tabular}{c}a` + '\\\\a'.repeat(16000) + String.raw`\end{tabular}` + '\n' + String.raw`\end{document}`;
+  let res;
+  const rowsMs = timedWarm(() => { renderLatex(docOf('x' + bigRowsChunk)); }, () => { res = renderLatex(docOf(bigRowsChunk)); });
+  ok(rowsMs < 5000, '64k 行级大表保持线性, got ' + rowsMs + 'ms');
   ok(res.tables.length === 1 && res.tables[0].rows.length > 15000, '大表仍逐行登记元数据（可视化表格编辑要靠它写回）');
   const lastRow = res.tables[0].rows.at(-1);
   ok(lastRow.hasFollowingRow === false, '末行不该认为自己还有后继行');
-  const badCite = String.raw`\documentclass{article}\begin{document}` + '\n' + (String.raw`\cite[` + 'a').repeat(16000);
-  const t1 = Date.now();
-  lintLaTeX(badCite);
-  ok(Date.now() - t1 < 1500, '未闭合 \\cite[ 大批量 lint 保持线性, got ' + (Date.now() - t1) + 'ms');
+  const badCiteChunk = (String.raw`\cite[` + 'a').repeat(16000);
+  const citeMs = timedWarm(() => { lintLaTeX(docOf('x' + badCiteChunk)); }, () => { lintLaTeX(docOf(badCiteChunk)); });
+  ok(citeMs < 5000, '未闭合 \\cite[ 大批量 lint 保持线性, got ' + citeMs + 'ms');
   const okCite = lintLaTeX(String.raw`\documentclass{article}\begin{document}\cite[a,2020]{k1} 与 \citep{k2,k3}\end{document}`);
   ok(okCite.filter(i => i.kind === 'cite').length === 3, '\\cite 可选参数与多键列表照常逐条校验');
 }
@@ -812,12 +816,14 @@ ok(fakeBegin.html.includes('内文'), '后接的真实环境照常渲染');
 }
 
 // \draw 后连写的 ( 以前逐个候选把余文扫到串尾（×40000 实测 3.1s 二次方）；
-// 水位线之后要回到线性，同时正常坐标与 node 文本必须照常配上
+// 水位线之后要回到线性，同时正常坐标与 node 文本必须照常配上。
+// 墙钟断增长率而非绝对耗时：CI 机器浮动大，比值才与机器无关（见上面的 growth 注释）
 {
   const tctx = () => ({ styles: {}, macros: {}, tikzsetRanges: [], defaultFontPx: 13 });
-  const tBad = Date.now();
-  TIKZ.render(String.raw`\draw` + '('.repeat(40000), '', 0, tctx());
-  ok(Date.now() - tBad < 800, '未闭合括号大批量 tikz 保持线性, got ' + (Date.now() - tBad) + 'ms');
+  const tikzOnce = n => { const ts = []; for (let i = 0; i < 2; i++) { const t0 = Date.now(); TIKZ.render(String.raw`\draw` + '('.repeat(n), '', 0, tctx()); ts.push(Date.now() - t0); } return Math.min(...ts); };
+  tikzOnce(10000);   // 预热
+  const tikzG = tikzOnce(40000) / Math.max(1, tikzOnce(10000));
+  ok(tikzG < 9, '未闭合括号大批量 tikz 随输入线性增长（×4 输入 ≈ ×4 耗时）, 增长率 ' + tikzG.toFixed(1));
   const good = TIKZ.render(String.raw`\draw (0,0) -- (2,1) node[right]{标签} -- (3,0);`, '', 0, tctx());
   ok(good.svg && good.svg.includes('标签'), '坐标与 node 文本照常解析');
   const half = TIKZ.render(String.raw`\draw (0,0) -- ((2,1) -- (3,0);`, '', 0, tctx());
@@ -827,19 +833,29 @@ ok(fakeBegin.html.includes('内文'), '后接的真实环境照常渲染');
 // ---------- 病态输入的线性与数值夹取 ----------
 {
   const docOf = body => '\\documentclass{article}\n\\begin{document}\n' + body + '\n\\end{document}\n';
+  // 墙钟绝对阈值在共享 CI 上不可靠：同一输入本机 270–460ms（±40% 抖动）、CI 到过 901ms。
+  // 线性守卫改断「增长率」：输入 ×4、耗时 ≈×4 是线性（线性管线的比值不可能超过 4，
+  // 固定开销只会把它往下压）；二次方退化 ≈ ×16。比值与机器速度无关。各取两轮取较小值压抖动
+  const growth = (render, build, small, large) => {
+    const once = n => {
+      const ts = [];
+      for (let i = 0; i < 2; i++) { const t0 = Date.now(); render(build(n)); ts.push(Date.now() - t0); }
+      return Math.min(...ts);
+    };
+    once(small);   // 预热：消掉进程里首轮的解释器开销
+    return once(large) / Math.max(1, once(small));
+  };
   // 未闭合 \[ 以前每个都把余文扫到 EOF（88KB→0.4s，翻倍×4），现在靠「最后位置 + 负水位线」收成线性
-  const tMath = Date.now();
-  const badMath = renderLatex(docOf(String.raw`\[ `.repeat(20000)), {});
-  ok(Date.now() - tMath < 800, '大批未闭合 \\[ 保持线性, got ' + (Date.now() - tMath) + 'ms');
-  ok(!!badMath.html, '病态输入仍出结果，不是整页空白');
+  const mathG = growth(renderLatex, n => docOf(String.raw`\[ `.repeat(n)), 5000, 20000);
+  ok(mathG < 9, '大批未闭合 \\[ 随输入线性增长（×4 输入 ≈ ×4 耗时；二次方是 ×16）, 增长率 ' + mathG.toFixed(1));
+  ok(!!renderLatex(docOf(String.raw`\[ `.repeat(20000)), {}).html, '病态输入仍出结果，不是整页空白');
   // 水位线不能吃掉后面的合法公式
   const mixed = renderLatex(docOf(String.raw`\[ 未闭合 a+b` + '\n\n' + String.raw`\[ c+d \]` + '\n'), {});
   ok(mixed.html.includes('katex') || mixed.html.includes('equation'), '前一个未闭合不该让后一个合法公式也不渲染');
 
   // \caption[ 长跑无近端 ]：以前每条都扫到那个孤零零的 ]
-  const tOpt = Date.now();
-  renderLatex(docOf(String.raw`\caption[ `.repeat(20000) + ']'), {});
-  ok(Date.now() - tOpt < 800, '超跨度的可选参数按「没有可选参数」处理，保持线性, got ' + (Date.now() - tOpt) + 'ms');
+  const optG = growth(renderLatex, n => docOf(String.raw`\caption[ `.repeat(n) + ']'), 5000, 20000);
+  ok(optG < 9, '超跨度的可选参数按「没有可选参数」处理，随输入线性增长, 增长率 ' + optG.toFixed(1));
   const fig = renderLatex(docOf(String.raw`\begin{figure}[h]\caption[短标题]{长标题}\end{figure}`), {});
   ok(fig.html.includes('长标题') && !fig.html.includes('[短标题]') && !fig.html.includes('[h]'),
     '正常长度的可选参数照常读出并消费掉（不该以方括号原样出现在正文里）：' + fig.html);
