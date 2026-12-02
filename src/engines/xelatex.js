@@ -49,6 +49,24 @@ function checkGeneration(expected) {
   if (generation !== expected) throw new Error('cancelled');
 }
 
+// wasm abort 后 glue 会回 {result:'failed', status:-254, log:'…Engine crashed'}。
+// 此时该 Worker 的 wasm 实例已经坏了（内存里的引擎状态没走到清理分支，
+// 例如 dpx 字体缓存停在已初始化），同一个 Worker 再跑任何编译都会立刻再崩。
+function isEngineCrash(r) {
+  return !!r && (r.status === -254 || /Engine crashed/.test(String(r.log || '')));
+}
+
+// 与 w.onerror 相同的清理：terminate + 清句柄 + 置空 loadPromise，
+// 下一次 preloadEngine 会整套重建。正在排队/挂起的 call 由调用方负责结算。
+function teardownWorkers() {
+  try { texWorker && texWorker.terminate(); } catch (e) { /* noop */ }
+  try { pdfWorker && pdfWorker.terminate(); } catch (e2) { /* noop */ }
+  texWorker = pdfWorker = null;
+  loadPromise = null;
+  resourcesWarmed = false;
+  setStatus('error');
+}
+
 // 排队取 Worker 使用权：前一个持有者结算（成功/失败/取消）后才轮到下一个。
 // run 一定会结算，所以锁不会因异常而漏放；cancelCompile 另有强制放行兜底。
 function withWorkerLock(run) {
@@ -186,11 +204,16 @@ async function warmUpDocument(source) {
         reqId => texWorker.postMessage({ cmd: 'compilelatex', reqId }), d => d.cmd === 'compile')
         .then(result => {
           checkGeneration(expected);
-          if (result.result !== 'ok' || result.status !== 0 || !result.pdf) return;
+          if (result.result !== 'ok' || result.status !== 0 || !result.pdf) {
+            // 预热把 Worker 打成必崩状态时立刻重建：正式编译撞上它只会白报一次错
+            if (isEngineCrash(result)) teardownWorkers();
+            return;
+          }
           pdfWorker.postMessage({ cmd: 'writefile', url: 'main.xdv', src: new Uint8Array(result.pdf) });
           pdfWorker.postMessage({ cmd: 'setmainfile', url: 'main.xdv' });
           return call(pdfWorker, 'dvipdfmx warm-up',
-            reqId => pdfWorker.postMessage({ cmd: 'compilepdf', reqId }), d => d.cmd === 'compile');
+            reqId => pdfWorker.postMessage({ cmd: 'compilepdf', reqId }), d => d.cmd === 'compile')
+            .then(r => { if (isEngineCrash(r)) teardownWorkers(); });
         });
     });
   } catch (e) { /* 预热编译报错不影响，文件已经拉到了 */ }
@@ -353,6 +376,12 @@ export async function compileXeLaTeX(source, files = []) {
   const guard = {};
   const expected = generation;
   compileGuard = guard;
+  // wasm abort 会把 Worker 打成「再跑必再崩」的状态：用户看到的正是
+  // 「上一趟失败后，下一趟编译白报一次 Engine crashed，再下一趟才恢复」。
+  // 这里识别引擎级崩溃，重建引擎后原样重试一次；TeX 层面的正常报错不重试——
+  // 那是文档的问题，重试只会成倍耗时。
+  const attempt = () => withWorkerLock(() => runCompile(source, files, expected));
+  const crashed = (r) => !!r && !r.cancelled && r.engineCrash;
   try {
     // 装载不占锁：它只建 Worker 与设端点，且和预热共用同一个 loadPromise，
     // 放到锁后面会让 Worker 的创建时机变成微任务，取消/替换的竞态就变了
@@ -364,8 +393,28 @@ export async function compileXeLaTeX(source, files = []) {
       if (c) return c;
       return compileError(e.message || String(e));
     }
-    // 定向预热可能正占着两个 Worker：排队等它跑完，否则会错拿它的回执
-    return await withWorkerLock(() => runCompile(source, files, expected));
+    let r = null;
+    let thrown = null;
+    try {
+      r = await attempt();
+    } catch (e) {
+      const c = cancelled(e);
+      if (c) return c;
+      thrown = e; // 非取消的异常（如 Worker 半路坏死）同样按引擎故障重建重试
+    }
+    if (crashed(r) || thrown) {
+      teardownWorkers();
+      try {
+        await preloadEngine();
+        checkGeneration(expected);
+      } catch (e) {
+        const c = cancelled(e);
+        if (c) return c;
+        return compileError(e.message || String(e));
+      }
+      return await attempt();
+    }
+    return r;
   } finally {
     if (compileGuard === guard) compileGuard = null;
   }
@@ -405,7 +454,7 @@ async function runCompile(source, files, expected) {
     }
     if (r1.result !== 'ok' || r1.status !== 0) {
       const log = r1.log || '';
-      return { ok: false, log, errors: parseLog(log), engine: 'builtin' };
+      return { ok: false, log, errors: parseLog(log), engine: 'builtin', ...(isEngineCrash(r1) ? { engineCrash: true } : {}) };
     }
     let r2 = r1;
     try {
@@ -419,7 +468,7 @@ async function runCompile(source, files, expected) {
     }
     if (r2.result !== 'ok' || r2.status !== 0) {
       const log = r2.log || r1.log || '';
-      return { ok: false, log, errors: parseLog(log), engine: 'builtin' };
+      return { ok: false, log, errors: parseLog(log), engine: 'builtin', ...(isEngineCrash(r2) ? { engineCrash: true } : {}) };
     }
     // BibTeX writes the bibliography after a TeX pass. A third pass resolves
     // citation labels read from the bibliography on pass two. Test the
@@ -436,7 +485,7 @@ async function runCompile(source, files, expected) {
       }
       if (r2.result !== 'ok' || r2.status !== 0) {
         const log = r2.log || '';
-        return { ok: false, log, errors: parseLog(log), engine: 'builtin' };
+        return { ok: false, log, errors: parseLog(log), engine: 'builtin', ...(isEngineCrash(r2) ? { engineCrash: true } : {}) };
       }
     }
     const xdv = new Uint8Array(r2.pdf);
@@ -455,7 +504,9 @@ async function runCompile(source, files, expected) {
     }
     if (r3.result !== 'ok' || !r3.pdf) {
       const log = r3.log || '';
-      return { ok: false, log, errors: parseLog(log).concat([{ line: null, msg: 'dvipdfmx failed' }]), engine: 'builtin' };
+      // dvipdfmx abort（Engine crashed）说明这个 Worker 已经坏了：标记 engineCrash，
+      // compileXeLaTeX 会重建引擎并原样重试一次，用户不用再手点第二遍
+      return { ok: false, log, errors: parseLog(log).concat([{ line: null, msg: 'dvipdfmx failed' }]), engine: 'builtin', ...(isEngineCrash(r3) ? { engineCrash: true } : {}) };
     }
     return { ok: true, pdfBytes: new Uint8Array(r3.pdf), log: r2.log || '', errors: [], engine: 'builtin' };
   } catch (e) {
