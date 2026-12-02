@@ -50,15 +50,29 @@ export default function PreviewPane({
       assetTabs.map(t => [t.name, t.uploadedFile ? String(t.uploadedFile.lastModified) + ':' + t.uploadedFile.size : '']),
     ]);
     const cache = imgCacheRef.current;
+    // 复用缓存那一轮的重放：只按上一轮的结论（cache.urls / cache.missing）装回
+    // src 或备用支，不再读盘。探测图备用支里嵌的下一层探测图也要递归重放——
+    // 否则备用支随 innerHTML 一起没了，图又变回一张破图。
+    // 注意：这里必须读 cache 上的两份 Map；本轮的新 Map 要到下面才创建。
+    const replayCached = (img) => {
+      if (!img.getAttribute || !img.getAttribute('data-if-missing')) return;
+      const o = original_(img);
+      const u = o && cache.urls.get(o);
+      if (u) { img.setAttribute('data-graphics-source', o); img.src = u; return; }
+      if (!o || !cache.missing.has(o)) return;
+      const host = document.createElement('div');
+      host.innerHTML = img.getAttribute('data-if-missing');
+      const nested = Array.from(host.querySelectorAll('img.includegraphics.if-file'));
+      img.replaceWith(...host.childNodes);
+      for (const next of nested) replayCached(next);
+    };
     if (cache && cache.sig === sig && cache.done) {
       // 复用：innerHTML 换新了 <img> 节点，src 还得重新指到仍有效的 URL 上；
-      // 路径标记也要补，否则下一轮 effect 会把 blob: 当外部 scheme 跳过。
-      // 上一轮判为「不存在」的 \IfFileExists 探测图同样要重放替换——否则备用支
-      // 随 innerHTML 一起没了，图又变回一张破图
+      // 路径标记也要补，否则下一轮 effect 会把 blob: 当外部 scheme 跳过
       for (const img of images) {
         const o = original_(img); const u = o && cache.urls.get(o);
         if (u) { img.setAttribute('data-graphics-source', o); img.src = u; }
-        else if (o && cache.missing.has(o)) swapIfMissing(img);
+        else if (o && cache.missing.has(o)) replayCached(img);
       }
       return undefined;
     }
@@ -141,20 +155,6 @@ export default function PreviewPane({
           resolveProbe(next);
         }
       }, () => {});
-    };
-    const swapIfMissing = img => {
-      // 复用缓存那一轮没有可等的结果，直接按上一轮的结论替换；备用支若还嵌着探测图，
-      // 交给 resolveProbe（它能从 urls 里直接取回上一轮已知的落点）
-      if (!img.getAttribute || !img.getAttribute('data-if-missing')) return;
-      const o = original_(img);
-      const u = o && urls.get(o);
-      if (u) { img.src = u; return; }
-      if (!o || !missing.has(o)) return;
-      const host = document.createElement('div');
-      host.innerHTML = img.getAttribute('data-if-missing');
-      const nested = Array.from(host.querySelectorAll('img.includegraphics.if-file'));
-      img.replaceWith(...host.childNodes);
-      nested.forEach(resolveProbe);
     };
     for (const img of images) {
       const original = original_(img);
