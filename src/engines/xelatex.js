@@ -57,8 +57,11 @@ function isEngineCrash(r) {
 }
 
 // 与 w.onerror 相同的清理：terminate + 清句柄 + 置空 loadPromise，
-// 下一次 preloadEngine 会整套重建。正在排队/挂起的 call 由调用方负责结算。
+// 下一次 preloadEngine 会整套重建。terminate 不会触发 worker 的 error 事件，
+// 挂在该 worker 上的在途调用必须在这里显式拒绝——否则它们要干等满超时
+// （300s），期间锁被占死，后面所有编译（包括崩溃重试）全部跟着挂起。
 function teardownWorkers() {
+  [...inFlight].forEach(cancel => cancel());
   try { texWorker && texWorker.terminate(); } catch (e) { /* noop */ }
   try { pdfWorker && pdfWorker.terminate(); } catch (e2) { /* noop */ }
   texWorker = pdfWorker = null;
@@ -382,6 +385,24 @@ export async function compileXeLaTeX(source, files = []) {
   // 那是文档的问题，重试只会成倍耗时。
   const attempt = () => withWorkerLock(() => runCompile(source, files, expected));
   const crashed = (r) => !!r && !r.cancelled && r.engineCrash;
+  let crashedThrown = null;
+  // 崩溃恢复：cancelCompile 全量复位（terminates worker、清锁队列、bump generation、
+  // 清掉排队的预热），再以新 generation 重新装载、重新编译。不能用「teardown 后
+  // 原样重跑」——排在锁队列里的预热线会在重试前后插入 flushcache/writefile，
+  // 把重试刚写好的 /work/main.tex 冲掉，报一场「can't find main.tex」的假错。
+  const freshAttempt = async () => {
+    cancelCompile();
+    try {
+      await preloadEngine();
+    } catch (e) {
+      const c = cancelled(e);
+      if (c) return c;
+      return compileError(e.message || String(e));
+    }
+    // 新 Worker 的引擎缓存是空的：不预热就重试，dvipdfmx 会因资源未就绪再失败一场
+    try { await prefetchResources(); } catch (e) { /* 预取失败不阻断重试，kpathsea 会按需拉取 */ }
+    return withWorkerLock(() => runCompile(source, files, generation));
+  };
   try {
     // 装载不占锁：它只建 Worker 与设端点，且和预热共用同一个 loadPromise，
     // 放到锁后面会让 Worker 的创建时机变成微任务，取消/替换的竞态就变了
@@ -394,25 +415,15 @@ export async function compileXeLaTeX(source, files = []) {
       return compileError(e.message || String(e));
     }
     let r = null;
-    let thrown = null;
     try {
       r = await attempt();
     } catch (e) {
       const c = cancelled(e);
       if (c) return c;
-      thrown = e; // 非取消的异常（如 Worker 半路坏死）同样按引擎故障重建重试
+      crashedThrown = e; // 非取消的异常（如 Worker 半路坏死）同样按引擎故障重建重试
     }
-    if (crashed(r) || thrown) {
-      teardownWorkers();
-      try {
-        await preloadEngine();
-        checkGeneration(expected);
-      } catch (e) {
-        const c = cancelled(e);
-        if (c) return c;
-        return compileError(e.message || String(e));
-      }
-      return await attempt();
+    if (crashed(r) || crashedThrown) {
+      return await freshAttempt();
     }
     return r;
   } finally {
@@ -440,7 +451,16 @@ async function runCompile(source, files, expected) {
       const uploaded = await call(worker, 'Project upload',
         reqId => worker.postMessage({ cmd: 'writeproject', files, reqId }), d => d.cmd === 'writeproject');
       checkGeneration(expected);
-      if (uploaded.result !== 'ok') throw new Error(uploaded.error || 'Project upload failed');
+      if (uploaded.result !== 'ok') {
+        // 上传失败是引擎级故障（wasm 半崩后 FS 已坏，后续每趟都快速失败）：
+        // 标记 engineCrash 交给 compileXeLaTeX 重建重试，别把它当文档错误
+        // 抛给调用方——那条路只弹窗不重建，坏状态会一直黏着。
+        return {
+          ok: false, cancelled: false, log: String(uploaded.error || ''),
+          errors: [{ line: null, msg: uploaded.error || 'Project upload failed' }],
+          engine: 'builtin', engineCrash: true,
+        };
+      }
     }
     texWorker.postMessage({ cmd: 'writefile', url: 'main.tex', src: source });
     texWorker.postMessage({ cmd: 'setmainfile', url: 'main.tex' });
@@ -450,7 +470,10 @@ async function runCompile(source, files, expected) {
         reqId => texWorker.postMessage({ cmd: 'compilelatex', reqId }), d => d.cmd === 'compile');
       checkGeneration(expected);
     } catch (e) {
-      return cancelled(e) || compileError(e.message || String(e));
+      const c = cancelled(e);
+      if (c) return c;
+      // call 抛错 = worker 死了/超时，是引擎级故障而非文档错误：交给崩溃恢复
+      return { ok: false, cancelled: false, log: '', errors: [{ line: null, msg: e.message || String(e) }], engine: 'builtin', engineCrash: true };
     }
     if (r1.result !== 'ok' || r1.status !== 0) {
       const log = r1.log || '';
@@ -464,7 +487,9 @@ async function runCompile(source, files, expected) {
     } catch (e) {
       const c = cancelled(e);
       if (c) return c;
-      /* 第二遍失败不致命：沿用第一遍产物 */
+      /* TeX 层面的第二遍失败不致命（沿用第一遍产物），但 worker 抛错是引擎级
+         故障——吞掉它会让坏 worker 留在原地，下一趟编译跟着挂 */
+      return { ok: false, cancelled: false, log: r1.log || '', errors: [{ line: null, msg: 'XeTeX pass 2: ' + (e.message || String(e)) }], engine: 'builtin', engineCrash: true };
     }
     if (r2.result !== 'ok' || r2.status !== 0) {
       const log = r2.log || r1.log || '';
@@ -480,8 +505,10 @@ async function runCompile(source, files, expected) {
           reqId => texWorker.postMessage({ cmd: 'compilelatex', reqId }), d => d.cmd === 'compile');
         checkGeneration(expected);
       } catch (error) {
-        return cancelled(error) || { ok: false, log: r2.log || '',
-          errors: [{ line: null, msg: error.message || String(error) }], engine: 'builtin' };
+        const c = cancelled(error);
+        if (c) return c;
+        return { ok: false, cancelled: false, log: r2.log || '',
+          errors: [{ line: null, msg: error.message || String(error) }], engine: 'builtin', engineCrash: true };
       }
       if (r2.result !== 'ok' || r2.status !== 0) {
         const log = r2.log || '';
@@ -500,13 +527,15 @@ async function runCompile(source, files, expected) {
     } catch (e) {
       const c = cancelled(e);
       if (c) return c;
-      return compileError('dvipdfmx: ' + (e.message || String(e)));
+      return { ok: false, cancelled: false, log: '', errors: [{ line: null, msg: 'dvipdfmx: ' + (e.message || String(e)) }], engine: 'builtin', engineCrash: true };
     }
     if (r3.result !== 'ok' || !r3.pdf) {
       const log = r3.log || '';
-      // dvipdfmx abort（Engine crashed）说明这个 Worker 已经坏了：标记 engineCrash，
-      // compileXeLaTeX 会重建引擎并原样重试一次，用户不用再手点第二遍
-      return { ok: false, log, errors: parseLog(log).concat([{ line: null, msg: 'dvipdfmx failed' }]), engine: 'builtin', ...(isEngineCrash(r3) ? { engineCrash: true } : {}) };
+      // dvipdfmx 失败（wasm abort 或内部错误）一律视为引擎级故障：它几乎从不是
+      // 文档的 TeX 错误，多半是 worker 状态残留。标记 engineCrash 让
+      // compileXeLaTeX 重建重试一次，用户不用手点第二遍；坏图等真失败会在
+      // 重试后再现，只是多花一趟的时间。
+      return { ok: false, log, errors: parseLog(log).concat([{ line: null, msg: 'dvipdfmx failed' }]), engine: 'builtin', engineCrash: true };
     }
     return { ok: true, pdfBytes: new Uint8Array(r3.pdf), log: r2.log || '', errors: [], engine: 'builtin' };
   } catch (e) {
