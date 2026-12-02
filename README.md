@@ -41,7 +41,7 @@ node server.mjs    # 推荐：静态托管 + TeX 编译 API + LLM Mock → http:
 
 ## TeX 引擎编译（pdfLaTeX / LaTeX / XeLaTeX / LuaLaTeX）
 
-1. **内置 XeLaTeX（浏览器）——默认可用，无需安装**：XeTeX/dvipdfmx 的 WebAssembly 构建 + 随站点分发的 TeX 宏包/字体镜像（`public/xelatex/`，来源与许可见 [public/xelatex/NOTICE.md](public/xelatex/NOTICE.md)），GitHub Pages 纯静态托管即可把 LaTeX（含 `ctexart` 中文）编译成 PDF。应用空闲时后台预热引擎，就绪后**先用当前打开的文档跑一遍预热编译**（把这篇真正要用的宏包/字体拉进引擎内存），再按 `repo/warm.json`（内置模板冷编译实际加载的 479 项）并行预取进浏览器缓存；预取期间界面显示「资源预热中」，随时可编译。实测 40ms 往返链路下 demo 模板首次编译从 53s 降到 9s
+1. **内置 XeLaTeX（浏览器）——默认可用，无需安装**：XeTeX/dvipdfmx 的 WebAssembly 构建 + 随站点分发的 TeX 宏包/字体镜像（`public/xelatex/`，来源与许可见 [public/xelatex/NOTICE.md](public/xelatex/NOTICE.md)），GitHub Pages 纯静态托管即可把 LaTeX（含 `ctexart` 中文）编译成 PDF。应用空闲时后台预热引擎，就绪后**先用当前打开的文档跑一遍预热编译**（把这篇真正要用的宏包/字体拉进引擎内存），再按 `repo/warm.json`（内置模板冷编译实际加载的 504 项）并行预取进浏览器缓存；预取期间界面显示「资源预热中」，随时可编译。实测 40ms 往返链路下 demo 模板首次编译从 53s 降到 9s
 2. 本机引擎（可选）：安装 [MiKTeX](https://miktex.org) 或 TeX Live 并加入 PATH，`npm run build && node server.mjs` 后引擎下拉会多出本机引擎
 3. 「编译」→ 编译两遍（解析目录/引用）→ 预览区直接看 PDF（可下载/新窗口）；`latex` 引擎自动经 `dvipdfmx` 转 PDF。PDF 阅读器支持**页码输入跳转 / 上下翻页、按钮与 Ctrl+滚轮缩放、适合宽度、双页对开**（双栏论文双页看更自然；双页下「适合宽度」按两页宽计算），以及**PDF ⇄ 源码 正反向跳转**：编辑器里 **Ctrl+点击** 段落 → PDF 滚到对应位置并闪烁定位框；**双击 PDF 文本** → 源码跳到该段所在行（含跨标签：编译入口是主文档时会先切过去）。这是文本匹配的近似定位（synctex-lite，逻辑在 `src/pdfSync.js`，两端归一化后子串匹配，断行/连字符/中英混排都吃得住；数学环境与重复文本可能失手，失败安静提示），内置与本机引擎产物通用
 4. **主文档（编译入口）**：多文件项目（`\input` / `\include` 拆章）在子文件标签上编译，也会从带 `\documentclass` 的主文档走，不会把子文件当独立文档编译报错。自动探测优先级为「当前标签是主文档 > 打开标签里的 `main/paper/root.tex` > 文件夹扫描」，也可在「文件 → 设置」里固定到具体文件（按文件夹名记忆）；入口不是当前文件时状态栏常驻 `⌂ 主文档名`。主文档没打开时直接从磁盘读取参与编译，打开中的标签则连同未保存修改一起编译
@@ -258,7 +258,7 @@ Pages 是纯静态托管，`fetch('/api/health')` 会 404，应用据此把引�
 
 结构：`\documentclass[选项]{类}`（排版语法：`twocolumn`/`onecolumn`、`8pt…20pt`、`a4paper`/`letterpaper` 等选项驱动预览的双栏、字号与纸宽；ctexart/article/report 与 `IEEEtran` 的 journal/conference/technote 模式已建模）、`\title \author \date \maketitle`、`abstract`、`section` 系列（自动编号、`*` 不编号）、`tableofcontents`、`\newpage`
 
-期刊排版：`\documentclass[journal]{IEEEtran}` 在预览里就是 IEEE 杂志版式——跨栏标题带 + 双栏正文、`\markboth` 期刊页眉、`\authorblockN`/`\authorblockA`/`\and`/`\IEEEauthorrefmark`/`\thanks` 作者带、`\IEEEPARstart` 首字下沉与首词小型大写、`IEEEkeywords` 索引术语、`IEEEbiography`/`IEEEbiographynophoto` 作者简介、`IEEEeqnarray`/`IEEEproof`；章节编号按 IEEE 用 I / A) / 1)。内置 XeLaTeX 已收录 `IEEEtran.cls`（V1.8b）与 `cite.sty`，同一篇文档在 GitHub Pages 纯静态托管下也能编译成真 PDF。
+期刊排版：`\documentclass[journal]{IEEEtran}` 在预览里就是 IEEE 杂志版式——跨栏标题带 + 双栏正文、`\markboth` 期刊页眉、`\authorblockN`/`\authorblockA`/`\and`/`\IEEEauthorrefmark`/`\thanks` 作者带、`\IEEEPARstart` 首字下沉与首词小型大写、`IEEEkeywords` 索引术语、`IEEEbiography`/`IEEEbiographynophoto` 作者简介、`IEEEeqnarray`/`IEEEproof`；章节编号按 IEEE 用 I / A) / 1)。内置 XeLaTeX 已收录 `IEEEtran.cls`（V1.8b）与 `cite.sty`，同一篇文档在 GitHub Pages 纯静态托管下也能编译成真 PDF。**pdfLaTeX 时代的字体写法在 XeLaTeX 下同样可编译**：`\usepackage[T1]{fontenc}`（EC 度量）、`\usepackage{times}` / `\renewcommand{\rmdefault}{ptm}`（Times 正文，含粗体/斜体，经 psnfss + URW Type1）——arXiv 风格的 `arxiv.sty` 模板即属此类，此前会在 `Font T1/cmr/m/n/10=ecrm1000 not loadable` 处整篇失败。
 
 文本：`\textbf \emph \underline \texttt \footnote \cite \ref \eqref \autoref \label \url \href`、列表、`quote/center`、`verbatim/lstlisting`、`~ --- ``...'' \% \& \# \_`、换行 `\\` 及其间距参数 `\\[0.5cm]`（表格行 `\\[6pt]` 同样生效）
 

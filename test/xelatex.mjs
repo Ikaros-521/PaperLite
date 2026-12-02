@@ -110,6 +110,56 @@ assert.ok(result.pdf, 'PDF produced');
 assert.equal(Buffer.from(result.pdf).subarray(0, 5).toString(), '%PDF-');
 console.log('XeLaTeX regression passed: Chinese fonts + booktabs → XDV → PDF');
 
+// pdfLaTeX-era font stacks under XeLaTeX. arXiv/journal templates carry
+// \usepackage[T1]{fontenc} plus \renewcommand{\rmdefault}{ptm} (arxiv.sty): T1 needs
+// the EC metrics, ptm needs the psnfss .fd layer and Type1 glyphs with a font map
+// whose lines name the .pfb explicitly — the in-browser kpathsea has no fontname
+// database to resolve "Times-Roman". The mirror used to ship none of that and the
+// compile died at "Font T1/cmr/m/n/10=ecrm1000 not loadable" or silently fell back
+// from Times/bold/italic to Computer Modern regular.
+{
+  const t1 = await loadEngine('swiftlatexxetex');
+  const fontSource = String.raw`\documentclass{article}
+\renewcommand{\rmdefault}{ptm}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\begin{document}
+Times in T1: regular, \textbf{bold}, \textit{italic}, \textbf{\textit{bold italic}}, {\itshape slanted}.
+\end{document}`;
+  t1('writefile', { url: 'main.tex', src: fontSource });
+  t1('setmainfile', { url: 'main.tex' });
+  const fontRun = t1('compilelatex');
+  assert.equal(fontRun?.result, 'ok', `T1/ptm XeTeX:\n${fontRun?.log}`);
+  assert.equal(fontRun.status, 0, fontRun.log);
+  assert.ok(/Output written on main\.xdv/.test(fontRun.log), fontRun.log);
+  // a silent fallback to CM would still "succeed": every requested shape must be defined
+  assert.ok(!/Font shape .* undefined/.test(fontRun.log), `T1 ptm shapes must all be defined, not fall back:\n${fontRun.log}`);
+  assert.ok(!/ecrm1000 at .* not loadable/.test(fontRun.log), fontRun.log);
+  const dvi = await loadEngine('swiftlatexdvipdfm');
+  dvi('writefile', { url: 'main.xdv', src: new Uint8Array(fontRun.pdf) });
+  dvi('setmainfile', { url: 'main.xdv' });
+  const fontPdf = dvi('compilepdf');
+  assert.equal(fontPdf?.result, 'ok', `T1/ptm dvipdfmx:\n${fontPdf?.log}`);
+  assert.ok(!/no valid font mapping entry|Cannot proceed without/i.test(fontPdf.log || ''), fontPdf.log);
+  const embedded = Buffer.from(fontPdf.pdf).toString('latin1').match(/\/BaseFont\s*\/[A-Za-z0-9+\-]+/g) || [];
+  const fontNames = embedded.map(x => x.split('/').pop().replace(/^[A-Z]{6}\+/, ''));
+  // NimbusRoman is the URW Times; Regular/Medi/BoldItal/ReguItal = roman, bold, bold italic, italic
+  for (const shape of ['NimbusRomNo9L-Regu', 'NimbusRomNo9L-Medi', 'NimbusRomNo9L-ReguItal', 'NimbusRomNo9L-MediItal']) {
+    assert.ok(fontNames.includes(shape), `PDF must embed ${shape} (Times family), got: ${[...new Set(fontNames)].join(', ')}`);
+  }
+  assert.ok(!fontNames.includes('ecrm1000') && !/CMR10/.test(fontNames.join()), `body text must be Times, not a Computer Modern fallback: ${[...new Set(fontNames)].join(', ')}`);
+  // the font map line that makes this work must carry the glyph file itself
+  const map = fs.readFileSync(path.join(engineDir, 'repo/xetex/11/pdftex.map'), 'utf8');
+  for (const tfm of ['ptmr8r', 'ptmb8r', 'ptmri8r', 'ptmbi8r', 'ptmro8r', 'ptmbo8r']) {
+    const line = map.split('\n').find(l => l.startsWith(tfm + ' ')) || '';
+    assert.ok(/<\w+\.pfb/.test(line), `pdftex.map line for ${tfm} must name its .pfb explicitly (no fontname database in the browser): "${line}"`);
+  }
+  for (const file of ['3/ecrm1000.tfm', '26/t1ptm.fd', '44/8r.enc', '32/utmr8a.pfb', '33/ptmr8t.vf']) {
+    assert.ok(manifest.files.includes(file), `mirror must ship ${file}`);
+  }
+  console.log('XeLaTeX regression passed: fontenc T1 + Times (ptm) → XDV → PDF with Nimbus Roman embedded');
+}
+
 // A tiny, valid vector PDF authored here: no user assets or external fixtures.
 function vectorPdf() {
   const stream = '0 0 1 RG 4 w 10 10 180 80 re S';

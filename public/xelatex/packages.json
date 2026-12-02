@@ -210,6 +210,20 @@
     "sha256": "95f7d259d95e94ce18d39c633c822ca769ed4865d03632a7a28a5d306720730a"
   },
   {
+    "name": "dvips",
+    "revision": "62387",
+    "license": "other-free",
+    "archive": "https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/2022/tlnet-final/archive/dvips.tar.xz",
+    "sha256": "a4611dd25639c12224c03e3585da1fc1fc060c3afed937d36881cb7660f959b7"
+  },
+  {
+    "name": "ec",
+    "revision": "25033",
+    "license": "other-free",
+    "archive": "https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/2022/tlnet-final/archive/ec.tar.xz",
+    "sha256": "bb85425c214b1056b5f0b8f3bf1478b81e89bd7d290d61c7c73289b534786897"
+  },
+  {
     "name": "enumitem",
     "revision": "51423",
     "license": "mit",
@@ -721,6 +735,13 @@
     "sha256": "a9729a3e65295ac0481135bc32c7fd7bb59aedbd638dc8a5ed61944152523d18"
   },
   {
+    "name": "psnfss",
+    "revision": "54694",
+    "license": "lppl",
+    "archive": "https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/2022/tlnet-final/archive/psnfss.tar.xz",
+    "sha256": "e761c12a76a6dc40ef80346b4418e5f80192c0f887c17c8db9e34fd24d77d9d1"
+  },
+  {
     "name": "ragged2e",
     "revision": "66153",
     "license": "lppl1.3c",
@@ -812,6 +833,13 @@
     "sha256": "07f880060df7764f3934e8f86d788b0a974949b19039ab640c9906f1600f559c"
   },
   {
+    "name": "symbol",
+    "revision": "61719",
+    "license": "gpl",
+    "archive": "https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/2022/tlnet-final/archive/symbol.tar.xz",
+    "sha256": "07fc6508463f02786f5414f215ff64f17773bb67838c6d5a94c7824ade23362c"
+  },
+  {
     "name": "tex-gyre",
     "revision": "48058",
     "license": "gfl",
@@ -824,6 +852,13 @@
     "license": "other-free",
     "archive": "https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/2022/tlnet-final/archive/threeparttable.tar.xz",
     "sha256": "0985611fffb7dd0513920c12782d16d01a5fa9a84a46ee71075ca3983508ccf7"
+  },
+  {
+    "name": "times",
+    "revision": "61719",
+    "license": "gpl",
+    "archive": "https://ftp.math.utah.edu/pub/tex/historic/systems/texlive/2022/tlnet-final/archive/times.tar.xz",
+    "sha256": "9ccb67fb3ec13337ea0cdb991cb5a8ca974e773d43a93dbde49cf7240100bbd6"
   },
   {
     "name": "tipa",
