@@ -95,28 +95,38 @@ export function hasDocumentclass(text) {
  * 解析编译入口。
  * @param pinned   用户在设置里固定的 path（相对根目录、统一斜杠；无则 null）
  * @param activePath 当前标签的 path（无文件夹时退化为标签名）
- * @param candidates [{ path, name, source, open, isMain }]
+ * @param candidates [{ path, name, source, open, isMain, draft }]
  *   - 打开的 tex 标签：source = 当前编辑内容（未保存的修改也参与编译），open = true
  *   - 磁盘扫描的 .tex：source = 磁盘文本，open = false，isMain = 扫描时探测过 \documentclass
+ *   - draft：未落盘的浏览器草稿（不属于当前文件夹），只在没有别的入口时才参选
  * 同一 path 同时打开又在磁盘上时，调用方应让 open 版本排在前面（编辑内容优先）。
- * @returns {path, source, open, via} | null；via ∈ pinned|active|open-guess|scan|active-fallback
+ * @returns {path, source, open, via} | null；via ∈ active|pinned|open-guess|scan|active-fallback
  */
 export function resolveMainDoc({ pinned, activePath, candidates }) {
   const list = (candidates || []).filter(c => c && c.path);
+  const active = list.filter(c => c.path === activePath)[0];
+  // 选中的文件本身就是完整文档（带 \documentclass）：直接编译它。
+  // 这条排在固定设置之前——用户明确选中了某个可独立编译的文件，结果却编译了
+  // 设置里固定的另一个文件（通常还正是另一个打开着的标签），看起来就像
+  // 「编译的是别的标签页」。固定设置只在子文件/样式文件标签上决定入口。
+  if (active && hasDocumentclass(active.source)) return { path: active.path, source: active.source, open: active.open, via: 'active' };
   if (pinned) {
     const hit = list.filter(c => c.path === pinned)[0]
       || list.filter(c => c.name === pinned)[0];
     if (hit) return { path: hit.path, source: hit.source, open: hit.open, via: 'pinned' };
     // 固定的文件被删/改名：退回自动，不把过期设置硬塞给编译
   }
-  const active = list.filter(c => c.path === activePath)[0];
-  if (active && hasDocumentclass(active.source)) return { path: active.path, source: active.source, open: active.open, via: 'active' };
-  // main/paper/root.tex 是常见主文件命名，比「第一个探测到的」更可信
-  const guess = list.filter(c => c.open && hasDocumentclass(c.source) && /^(main|paper|root)\.tex$/i.test(c.name))[0]
-    || list.filter(c => c.open && hasDocumentclass(c.source))[0];
+  // main/paper/root.tex 是常见主文件命名，比「第一个探测到的」更可信；
+  // 草稿不是当前项目的文件，有项目内的候选时不该抢编译入口
+  const projectTabs = list.filter(c => c.open && !c.draft);
+  const guess = projectTabs.filter(c => hasDocumentclass(c.source) && /^(main|paper|root)\.tex$/i.test(c.name))[0]
+    || projectTabs.filter(c => hasDocumentclass(c.source))[0];
   if (guess) return { path: guess.path, source: guess.source, open: guess.open, via: 'open-guess' };
   const disk = list.filter(c => !c.open && c.isMain)[0];
   if (disk) return { path: disk.path, source: disk.source, open: false, via: 'scan' };
+  // 纯标签模式（没有文件夹）里草稿才是唯一的候选
+  const draftGuess = list.filter(c => c.open && c.draft && hasDocumentclass(c.source))[0];
+  if (draftGuess) return { path: draftGuess.path, source: draftGuess.source, open: true, via: 'open-guess' };
   // 没找到任何 \documentclass：保持旧行为（编译当前标签），让引擎自己报错
   if (active) return { path: active.path, source: active.source, open: active.open, via: 'active-fallback' };
   return null;

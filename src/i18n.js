@@ -133,7 +133,7 @@ export const DICT = {
     'file.engine': 'TeX 引擎',
     'file.mainDoc': '主文档',
     'file.mainDocAuto': '自动（探测 \\documentclass）',
-    'file.mainDocHint': '多文件项目的编译入口：在子文件标签上编译也会从主文档走',
+    'file.mainDocHint': '多文件项目的编译入口：在子文件标签上编译也会从主文档走；选中的文件本身是完整文档时优先编译它',
     'file.autoCompile': '自动编译',
     'file.acOff': '手动（Ctrl+Enter）',
     'file.acSave': '保存时',
@@ -839,6 +839,7 @@ export const DICT = {
     'prev.logTruncated': '仅显示最后 120 行（共 {n} 行），点「完整日志」展开',
     'prev.logCopied': '编译日志已复制到剪贴板',
     'app.compileCancelled': '已取消编译',
+    'app.compileBusy': '已有编译在进行中，请等它结束或点「取消」',
     'diag.noLine': '这条报错没给出源码行号，请展开完整日志定位', 'diag.jump': '点击跳到出错行'
   },
 
@@ -950,7 +951,7 @@ export const DICT = {
     'file.engine': 'TeX engine',
     'file.mainDoc': 'Main document',
     'file.mainDocAuto': 'Auto (detect \\documentclass)',
-    'file.mainDocHint': 'Compile entry for multi-file projects: compiling on a sub-file tab still builds the main document',
+    'file.mainDocHint': 'Compile entry for multi-file projects: compiling on a sub-file tab still builds the main document; a selected complete document is compiled directly',
     'file.autoCompile': 'Auto compile',
     'file.acOff': 'Manual (Ctrl+Enter)',
     'file.acSave': 'On save',
@@ -1636,6 +1637,7 @@ export const DICT = {
     'prev.logTruncated': 'Showing the last 120 of {n} lines — hit "Full log" to expand',
     'prev.logCopied': 'Compile log copied to the clipboard',
     'app.compileCancelled': 'Compile cancelled',
+    'app.compileBusy': 'A compile is already running — wait for it or press Cancel',
     'diag.noLine': 'This error carries no source line — expand the full log to locate it', 'diag.jump': 'Click to jump to the line'
   }
 };

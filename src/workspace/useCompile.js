@@ -92,8 +92,18 @@ export function useCompile({ t, flash, alertBox }, { tabsRef, activeTab, isTexLi
    */
   const compile = useCallback(async (opts) => {
     const quiet = !!(opts && opts.quiet);
-    if (busyRef.current) return 'blocked';
-    const tab = tabsRef.current.filter(x => x.id === (activeTab?.id ?? tabsRef.current[tabsRef.current.length - 1]?.id))[0];
+    if (busyRef.current) {
+      // 手动点击撞上在跑的编译：不出声的话用户会以为点击没生效，
+      // 等上一趟的失败日志落下来，看起来就像「这次编译报错了」
+      if (!quiet) flashRef.current(t('app.compileBusy'));
+      return 'blocked';
+    }
+    // 只编译「当前标签」：没有活动标签就拒绝，不再兜底到标签数组末位——
+    // 那个兜底会在 activeId 失配时静默编译最后一个打开的标签，用户看到的就是
+    // 「选中的文件没编译，编了别的标签页」。
+    const tab = activeTab?.id != null
+      ? tabsRef.current.filter(x => x.id === activeTab.id)[0]
+      : null;
     if (!tab?.doc) return 'blocked';
     if (engine !== 'builtin' && !engines.includes(engine)) {
       alertBox(t('app.noEngine'));

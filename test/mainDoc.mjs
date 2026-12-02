@@ -91,6 +91,51 @@ r = resolveMainDoc({
 });
 ok(r && r.source.includes('%editing'), '固定命中打开标签时取实时内容');
 
+// 10. 选中的文件本身是完整文档 → 即使有固定设置也编译它（否则用户会觉得「编译了别的标签页」）
+r = resolveMainDoc({
+  pinned: 'template.tex',
+  activePath: 'raw_draft.tex',
+  candidates: [
+    { path: 'raw_draft.tex', name: 'raw_draft.tex', source: '\\documentclass{article}', open: true },
+    { path: 'template.tex', name: 'template.tex', source: '\\documentclass{article}', open: true },
+  ],
+});
+ok(r && r.path === 'raw_draft.tex' && r.via === 'active', '选中的完整文档优先于固定设置');
+
+// 11. 固定设置仍决定子文件标签的入口
+r = resolveMainDoc({
+  pinned: 'template.tex',
+  activePath: 'ch1.tex',
+  candidates: [
+    { path: 'ch1.tex', name: 'ch1.tex', source: '\\section{sub}', open: true },
+    { path: 'template.tex', name: 'template.tex', source: '\\documentclass{article}', open: true },
+  ],
+});
+ok(r && r.path === 'template.tex' && r.via === 'pinned', '子文件标签仍按固定设置走');
+
+// 12. 草稿不抢文件夹里的主文档（示例草稿默认带 \documentclass）
+r = resolveMainDoc({
+  pinned: null,
+  activePath: 'refs.bib',
+  candidates: [
+    { path: 'refs.bib', name: 'refs.bib', source: '@article{x}', open: true },
+    { path: '草稿.tex', name: '草稿.tex', source: '\\documentclass{article}', open: true, draft: true },
+    { path: 'thesis.tex', name: 'thesis.tex', source: '\\documentclass{article}', open: false, isMain: true },
+  ],
+});
+ok(r && r.path === 'thesis.tex' && r.via === 'scan', '草稿不抢文件夹里的主文档');
+
+// 13. 纯标签模式（没有文件夹）里草稿仍是入口
+r = resolveMainDoc({
+  pinned: null,
+  activePath: 'notes.tex',
+  candidates: [
+    { path: 'notes.tex', name: 'notes.tex', source: '\\section{x}', open: true },
+    { path: 'draft.tex', name: 'draft.tex', source: '\\documentclass{article}', open: true, draft: true },
+  ],
+});
+ok(r && r.path === 'draft.tex' && r.via === 'open-guess', '纯标签模式下草稿仍可作主文档');
+
 console.log('== pin 改名迁移 ==');
 const lsStore = new Map();
 globalThis.localStorage = { getItem: k => (lsStore.has(k) ? lsStore.get(k) : null), setItem: (k, v) => lsStore.set(k, v) };

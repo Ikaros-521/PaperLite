@@ -298,6 +298,10 @@ export default function App() {
   // 打开的文件越多打字越卡。预览渲染早就是 deferred 的，补齐这几个漏网的。
   // 代价是候选最多滞后一个渲染帧——\label 不会在打到一半时需要立刻出现在补全里。
   const deferred = useDeferredValue(activeValue);
+  // 切标签时 activeId 与 activeValue 同批更新，但 deferred 还是上一个标签的内容：
+  // 拿它去探测新标签的 \documentclass，会把「上一个标签是主文档」误判成新标签是，
+  // 编译入口跟着指错文件。把 id 一起 deferred，两边对不上就退回实时内容。
+  const deferredActiveId = useDeferredValue(activeId);
 
   // 合并优先级：当前标签 → 其他打开的标签 → 磁盘扫描结果；键去重，先到先得
   const refCompletion = useMemo(() => {
@@ -337,7 +341,12 @@ export default function App() {
       const path = tabPath(tb);
       if (seen.has(path)) continue;
       seen.add(path);
-      list.push({ path, name: tb.name, source: tb.id === activeId ? deferred : tb.doc.getValue(), open: true });
+      // 活动标签的 deferred 内容只在与当前 activeId 配对时可用；刚切过来时退回实时值
+      const source = tb.id === activeId
+        ? (deferredActiveId === activeId ? deferred : tb.doc.getValue())
+        : tb.doc.getValue();
+      // draft：未落盘的浏览器草稿，不属于当前文件夹，主文档探测里排在有路径的标签之后
+      list.push({ path, name: tb.name, source, open: true, draft: tb.kind === 'draft' });
     }
     for (const f of folderIndex.texFiles) {
       if (seen.has(f.path)) continue; // 已打开的标签用编辑中的内容，磁盘版本不参与
@@ -345,7 +354,7 @@ export default function App() {
       list.push({ path: f.path, name: f.name, source: f.source, open: false, isMain: f.isMain });
     }
     return list;
-  }, [tabs, activeId, deferred, folderIndex, tabPath]);
+  }, [tabs, activeId, deferred, deferredActiveId, folderIndex, tabPath]);
 
   const mainDoc = useMemo(() => resolveMainDoc({
     pinned: pinnedMainDoc || null,
@@ -464,12 +473,17 @@ export default function App() {
   }, [activeId, isTexLike, refCompletion, rootDir, openFileTab, flash, t]);
 
   // 桌面在这里决定"编译完看哪里"：切 PDF / 切日志，窄屏顺带切到预览
+  const compileResultRef = useRef(null); compileResultRef.current = compileResult;
   const doCompile = async () => {
     const status = await runCompile();
-    if (status === 'ok') {
+    // 编译期间用户可能已经切到别的标签：结果属于发起编译的那个标签，
+    // 不能把它配套的 PDF/失败日志视图切到当前正在看的文档上——
+    // 不然晚到的失败看起来就像「这个文件也编译报错了」
+    const mine = !compileResultRef.current || compileResultRef.current.tabId === activeIdRef.current;
+    if (status === 'ok' && mine) {
       setPreviewMode('pdf');
       if (compact) setViewMode('preview');
-    } else if (status === 'fail') {
+    } else if (status === 'fail' && mine) {
       setLogFull(false);
       setPreviewMode('log');
       if (compact) setViewMode('preview');
@@ -1540,7 +1554,7 @@ export default function App() {
               stale={pdfIsStale} compiling={compiling} onCompile={doCompile}
               onBackSync={backSyncToSource}
               onDownload={downloadCurrentPdf} onClose={() => setPreviewMode('rich')} />
-          ) : previewMode === 'log' && compileResult ? (
+          ) : previewMode === 'log' && compileResult && compileResult.tabId === activeTab?.id ? (
             <section id="previewPane">
               <div id="previewBar">
                 <span className="pb-title bad">✕ {compileResult.engine} {t('prev.compileFail')}</span>
