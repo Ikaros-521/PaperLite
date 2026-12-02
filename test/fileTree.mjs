@@ -187,4 +187,69 @@ await notice;
 assert.equal(currentDialog(), null);
 assert.equal(notifications, 6);
 unsubscribe();
-console.log('File tree: nested creation/cancel, refresh state, root switch races, rename notification/handle resolution; SVG live preview; dialog queue/cancel passed.');
+
+// pickDirectory：showDirectoryPicker({mode:'readwrite'}) 获批本身就是读写授权。以前紧接着
+// 无条件再调一次 requestPermission——它要求瞬时用户激活，而激活已被系统对话框消耗，
+// Edge（企业策略下尤甚）会在这里抛 NotAllowedError，把一次成功的授权变成失败或没反应。
+{
+  const { pickDirectory } = await import('../src/fs.js');
+  const calls = [];
+  const HANDLE = { name: 'paper', async queryPermission() { return 'granted'; }, async requestPermission() { calls.push('request'); return 'prompt'; } };
+  globalThis.window = { showDirectoryPicker: async opts => { calls.push('pick:' + opts.mode); return HANDLE; } };
+  assert.equal(await pickDirectory(), HANDLE, 'An already-granted picker result is returned as is');
+  assert.deepEqual(calls, ['pick:readwrite'], 'No redundant requestPermission after a successful picker');
+  // 确实没授权（查询不是 granted）才补一次请求；仍不给就明确报错
+  calls.length = 0;
+  HANDLE.queryPermission = async () => 'prompt';
+  HANDLE.requestPermission = async () => { calls.push('request'); return 'granted'; };
+  assert.equal(await pickDirectory(), HANDLE);
+  assert.deepEqual(calls, ['pick:readwrite', 'request'], 'Permission is requested only when the query says it is missing');
+  HANDLE.requestPermission = async () => 'denied';
+  await assert.rejects(() => pickDirectory(), /未授予读写权限|Read\/write permission not granted/);
+  delete globalThis.window;
+}
+
+// idb()：onblocked 不是失败，只是「等旧版本连接关闭」。以前在这里 reject，一次能成功的
+// 打开被判成失败，且缓存的 promise 归 null 后下一次会再发一个 open，两个请求互相卡死。
+{
+  const fsSource = readFileSync(new URL('../src/fs.js', import.meta.url), 'utf8');
+  // 从库定义切到文件尾：loadRootHandle 在 ensureProjectId 之后，中间那段只用到 crypto 与 setTimeout
+  const idbCode = fsSource.slice(fsSource.indexOf("const DB = 'paperlite-fs';"))
+    .replace(/^import .*$/gm, '');
+  const makeReq = () => ({ onblocked: null, onsuccess: null, onerror: null, onupgradeneeded: null, result: null, error: null });
+  const pending = [], timers = new Map();
+  let timerId = 0;
+  // 可控定时器：blocked 的兜底超时不必真等 4 秒，由测试手动触发
+  const ctx = { crypto: globalThis.crypto, t: key => key, openReqs: pending,
+    setTimeout: fn => { const id = ++timerId; timers.set(id, fn); return id; }, clearTimeout: id => timers.delete(id),
+    indexedDB: { open() { const r = makeReq(); pending.push(r); return r; } } };
+  const { loadRootHandle } = vm.runInNewContext(idbCode.replace(/^export /gm, '') + '\n({ loadRootHandle })', ctx);
+  // 被挡住后对方关了连接：请求继续并成功，期间只发过一个 open；兜底定时器随之清掉
+  const first = loadRootHandle();
+  pending[0].onblocked();
+  assert.equal(timers.size, 1, 'A blocked open arms a fallback timeout instead of failing on the spot');
+  pending[0].result = { close() {}, set onversionchange(fn) {} };
+  pending[0].onsuccess();
+  assert.equal(await first, null, 'A blocked-then-unblocked open still succeeds (no stored root)');
+  assert.equal(pending.length, 1, 'blocked does not trigger a second open request');
+  assert.equal(timers.size, 0, 'Success clears the fallback timeout');
+  // 一直被挡住：兜底超时后放弃——loadRootHandle 把失败收口成 null（当作没有根句柄），
+  // 调用方不会永远挂着；并允许下一次重试。
+  // 上一轮成功后连接已被模块缓存复用，这段从干净的模块实例开始（新 context：顶层 const 不冲突）
+  const fresh = vm.runInNewContext(idbCode.replace(/^export /gm, '') + '\n({ loadRootHandle })', { ...ctx });
+  let settled = false;
+  const second = fresh.loadRootHandle().then(v => { settled = true; return v; });
+  const blockedReq = pending.at(-1);   // 第一轮的请求还留在 pending[0]，这轮的是最后一个
+  assert.notEqual(blockedReq, pending[0], 'The fresh module instance issued its own open request');
+  blockedReq.onblocked();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(settled, false, 'While blocked and before the timeout the caller keeps waiting (the open may still succeed)');
+  [...timers.values()].forEach(fn => fn());
+  assert.equal(await second, null, 'After the fallback timeout the caller gets "no stored root" instead of hanging forever');
+  const third = fresh.loadRootHandle();
+  assert.equal(pending.length, 3, 'A timed-out open is retried on the next call');
+  pending[2].result = { close() {}, set onversionchange(fn) {} };
+  pending[2].onsuccess();
+  assert.equal(await third, null, 'The retry can succeed');
+}
+console.log('File tree: nested creation/cancel, refresh state, root switch races, rename notification/handle resolution; SVG live preview; dialog queue/cancel; picker skips redundant permission request; blocked IndexedDB open waits instead of failing passed.');

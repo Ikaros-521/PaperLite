@@ -573,11 +573,20 @@ export default function App() {
   // ---- 恢复上次授权的文件夹（引擎探测与预热已移入 useCompile）----
   useEffect(() => {
     (async () => {
-      const p = await fs.loadRootProject();
+      // 读根句柄要走 IndexedDB：隐私模式/企业策略禁掉时 open 直接抛。以前这里没有兜底，
+      // 异常变成无人接的 rejection——启动恢复静默失败，界面上什么都不说
+      let p;
+      try { p = await fs.loadRootProject(); }
+      catch (e) { console.warn('restore previous folder failed:', e); return; }
       if (!p) return;
-      const perm = await fs.queryPermission(p.handle, 'readwrite');
+      let perm;
+      try { perm = await fs.queryPermission(p.handle, 'readwrite'); }
+      catch (e) { perm = 'denied'; }
       // 句柄与项目 UUID 一起恢复：只设 rootDir 会让首屏短暂用空项目键
-      if (perm === 'granted') await adoptRootDir(p.handle, p.projectId);
+      if (perm === 'granted') {
+        try { await adoptRootDir(p.handle, p.projectId); }
+        catch (e) { console.warn('adopt previous folder failed:', e); setRestorePrompt(p.handle); }
+      }
       else setRestorePrompt(p.handle);
     })();
   }, [adoptRootDir]);
@@ -654,14 +663,12 @@ export default function App() {
 
   const newFolder = async () => {
     try {
-      const dir = rootDir || await fs.pickDirectory();
-      if (!rootDir) {
-        const pid = await fs.ensureProjectId(dir);
-        await adoptRootDir(dir, pid);
-        setRestorePrompt(null);
-        await fs.saveRootHandle(dir);
-      }
-      setSideTab('files');
+      // 未打开文件夹时走 openFolder（内部已处理「先显示文件树、身份后台落定、持久化
+      // 失败不丢句柄」）；以前这里自己再写一份 pickDirectory + 落库，IndexedDB 一出问题
+      // 就把一次成功的授权报成「新建失败」
+      const dir = rootDir || await openFolder();
+      if (!dir) return;   // 用户取消了目录选择，或打开失败（openFolder 已提示）
+      if (!rootDir) setSideTab('files');
       const name = (await showPrompt(t('ft.newDirPrompt')))?.trim();
       if (!name) return;
       if (!validName(name)) { alert(t('app.badFileName')); return; }

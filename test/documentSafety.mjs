@@ -210,6 +210,61 @@ for (const [source, current, tabId, confirm, expected] of [
 }
 console.log('PDF exports: matching source, stale rejection/acceptance and document isolation passed.');
 
+// 打开文件夹的时序：文件树必须先出来，项目身份与根句柄落库在后台补。
+// 以前 setRootDir 排在 ensureProjectId 之后——IndexedDB 被企业策略/隐私模式禁掉、或被别的
+// 标签页挡住时，用户点完「允许」界面一直空着，也没有任何提示。
+{
+  const openBegin = workspaceSrc.indexOf('  const openFolder = useCallback(async () => {');
+  const OPEN_DEPS = '  }, [t, alertBox, onSideTab, adoptRootDir]);';
+  const openSource = workspaceSrc.slice(openBegin, workspaceSrc.indexOf(OPEN_DEPS, openBegin) + OPEN_DEPS.length);
+  assert.ok(openBegin > 0 && openSource.includes('identityRef'), 'openFolder is extracted from useWorkspace');
+  const mount = fsStub => {
+    const log = [];
+    const ctx = {
+      useCallback: fn => fn, fs: fsStub, identityRef: { current: { ready: Promise.resolve('') } },
+      t: key => key, alertBox: msg => log.push('alert:' + msg), flashRef: { current: msg => log.push('flash:' + msg) },
+      onSideTab: tab => log.push('tab:' + tab), setRootDir: h => log.push('root:' + h.name),
+      setProjectId: id => log.push('pid:' + id), setRestorePrompt: () => log.push('restore:null'),
+      adoptRootDir: async (h, pid) => { log.push('adopt:' + pid); ctx.setRootDir(h); ctx.setProjectId(pid); },
+      console: { warn() {} },
+    };
+    return { open: vm.runInNewContext(openSource + '\nopenFolder', ctx), log, ctx };
+  };
+  const HANDLE = { name: 'paper' };
+
+  // IndexedDB 整个不可用：文件树照样出来，句柄保住，退回名称身份，不把成功报成失败
+  const broken = mount({ pickDirectory: async () => HANDLE, ensureProjectId: async () => { throw new Error('SecurityError'); } });
+  assert.equal(await broken.open(), HANDLE, 'A persistence failure never discards the granted handle');
+  assert.ok(broken.log.includes('root:paper') && broken.log.includes('tab:files'), 'The file tree shows even when IndexedDB is unavailable');
+  assert.ok(broken.log.includes('pid:name:paper'), 'Falls back to the name-based identity');
+  assert.ok(!broken.log.some(l => l.startsWith('alert:')), 'Do not report a successful grant as a failure');
+
+  // IndexedDB 很慢：rootDir 先落地；身份落定前 openFileTab 要等，不能拿空 scope 建历史键
+  let release;
+  const slow = mount({ pickDirectory: async () => HANDLE, ensureProjectId: () => new Promise(resolve => { release = resolve; }) });
+  const pendingOpen = slow.open();
+  await tick(); await tick();
+  assert.ok(slow.log.includes('root:paper') && slow.log.includes('flash:app.folderOpened'), 'Tree and feedback appear before IndexedDB settles');
+  let identitySettled = false;
+  slow.ctx.identityRef.current.ready.then(() => { identitySettled = true; });
+  await tick();
+  assert.equal(identitySettled, false, 'Identity is still pending while IndexedDB is blocked');
+  release('p-uuid');
+  assert.equal(await pendingOpen, HANDLE);
+  await tick();
+  assert.ok(slow.log.includes('adopt:p-uuid'), 'The persistent identity replaces the provisional one once available');
+
+  // 用户取消：什么都不发生；真正的授权失败：必须提示
+  const cancel = mount({ pickDirectory: async () => { const e = new Error('cancel'); e.name = 'AbortError'; throw e; } });
+  assert.equal(await cancel.open(), undefined);
+  assert.equal(cancel.log.length, 0, 'Canceling the picker changes nothing and says nothing');
+  const denied = mount({ pickDirectory: async () => { throw new Error('no permission'); } });
+  await denied.open();
+  assert.ok(denied.log.some(l => l.startsWith('alert:app.openFolderFailed')), 'A real permission failure is reported');
+  assert.ok(!denied.log.some(l => l.startsWith('root:')), 'Nothing is adopted when the grant fails');
+}
+console.log('Folder open ordering: tree first, identity/persistence settled in background, cancel silent, denial reported passed.');
+
 // Autosave failure remains visible, retries clear it, and disk saves leave the draft set.
 const autoBegin = workspaceSrc.indexOf('  useEffect(() => {', workspaceSrc.indexOf('  const draftMembership'));
 const autoEndMarker = '  }, [activeValue, tabs.length, draftMembership, draftTick]);';

@@ -10,8 +10,17 @@ export function supported() {
 export async function pickDirectory() {
   if (!supported()) throw new Error(t('fs.noSupport'));
   const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
-  const perm = await handle.requestPermission({ mode: 'readwrite' });
-  if (perm !== 'granted') throw new Error(t('fs.noPerm'));
+  // 不要再无条件调 requestPermission：它要求「瞬时用户激活」，而用户点「选择文件夹」
+  // 那一下激活已经被 showDirectoryPicker 的系统对话框消耗掉了。Chrome 对此宽松，Edge
+  // 更严格（企业策略下尤甚），多出来的这一调会抛 NotAllowedError / 返回 prompt——
+  // 用户明明授权成功了，却被「未授予读写权限」顶回去，或者干脆没反应。
+  // showDirectoryPicker({mode:'readwrite'}) 获批本身就是读写授权；只有查询结果确实
+  // 不是 granted 时才补一次请求（那是真的没授权）。
+  const perm = await queryPermission(handle, 'readwrite');
+  if (perm !== 'granted') {
+    const asked = await requestPermission(handle, 'readwrite');
+    if (asked !== 'granted') throw new Error(t('fs.noPerm'));
+  }
   return handle;
 }
 
@@ -120,7 +129,20 @@ const DB_VERSION = 2;
 
 function idb() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB, DB_VERSION);
+    // 两种环境会在 open 这一步就同步抛 SecurityError：InPrivate/隐私模式、企业策略禁掉
+    // 了 IndexedDB。不包起来的话异常留在 Promise 执行器里还能变成 rejection，但外层
+    // 拿不到统一的错误口径；这里收口，和 workspace/idb.js 保持一致
+    let req;
+    try { req = indexedDB.open(DB, DB_VERSION); } catch (e) { reject(e); return; }
+    // onblocked 不是失败：只是「有旧版本连接还开着，升级在等它关」。请求仍然挂着，
+    // 对方一关就会继续 onsuccess。以前在这里直接 reject，等于把一次能成功的打开判成
+    // 失败；而 dbPromise 归 null 后下一次调用会再发一个 open，两个待升级请求互相卡死。
+    // 正确做法是继续等，只给一个兜底超时——旧标签页一直不关时不能让调用方永远挂着
+    let timer = 0;
+    req.onblocked = () => {
+      timer = setTimeout(() => reject(new Error('indexedDB blocked: another tab holds an older version')), IDB_BLOCKED_TIMEOUT_MS);
+    };
+    const done = () => { clearTimeout(timer); };
     req.onupgradeneeded = () => {
       const db = req.result;
       // 1 → 2：新增文件夹身份表。句柄按 id 存，打开目录时用 isSameEntry 找回来，
@@ -128,18 +150,28 @@ function idb() {
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
       if (!db.objectStoreNames.contains(PROJECTS)) db.createObjectStore(PROJECTS, { keyPath: 'id' });
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-    // 另一个标签页还开着旧版本连接时升级会被挡住；不能让调用方永远挂在 await 上
-    req.onblocked = () => reject(new Error('indexedDB blocked'));
+    req.onsuccess = () => {
+      done();
+      // 别的标签页以后要升级版本时主动让路：不处理 versionchange，对方会被 blocked 卡住
+      req.result.onversionchange = () => { req.result.close(); dropDb(req.result); };
+      resolve(req.result);
+    };
+    req.onerror = () => { done(); reject(req.error || new Error('indexedDB open failed')); };
   });
 }
 // 连接复用：每次调用都 open 且从不 close，频繁切换目录会累积打开的 IDB 连接
 // （Safari/旧内核有并发 open 上限，超了会 onerror → 根句柄「存不上」）
+const IDB_BLOCKED_TIMEOUT_MS = 4000;
 let dbPromise = null;
+// 只在「缓存的正是这条连接」时清缓存，避免一条迟到的 versionchange 误清掉后来重开的新连接
+function dropDb(db) { if (dbPromise && dbPromise.db === db) dbPromise = null; }
 function idbOnce() {
   if (!dbPromise) {
-    dbPromise = idb().catch(e => { dbPromise = null; throw e; });
+    const p = idb().catch(e => { if (dbPromise === p) dbPromise = null; throw e; });
+    // 把实际打开的连接挂到 promise 上供 dropDb 比对（versionchange 只会在连接建立后触发，
+    // 那时这里的 then 早已执行）
+    p.then(db => { p.db = db; }, () => {});
+    dbPromise = p;
   }
   return dbPromise;
 }

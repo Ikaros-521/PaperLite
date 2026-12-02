@@ -221,18 +221,46 @@ export function useWorkspace(ui) {
     setProjectId(pid || '');
   }, [migrateLegacyProject]);
 
+  // 身份落定前打开的文件不能建历史键（键里编着 scope，临时 scope 建出的键之后迁不回来，
+  // 见 adoptRootDir 的注释）。openFolder 先把文件树放出来，这个 promise 让 openFileTab
+  // 等到 UUID 到手再建键；持久化彻底失败时按名称键落定，不至于永远等着
+  const identityRef = useRef({ ready: Promise.resolve('') });
+
   const openFolder = useCallback(async () => {
+    let handle;
     try {
-      const handle = await fs.pickDirectory();
-      const pid = await fs.ensureProjectId(handle);
-      await adoptRootDir(handle, pid);
-      setRestorePrompt(null);
-      await fs.saveRootHandle(handle);
-      onSideTab('files');
-      flashRef.current(t('app.folderOpened', { name: handle.name }));
+      handle = await fs.pickDirectory();
     } catch (e) {
+      // AbortError 是用户自己取消，不算失败。单独 catch：下面的持久化步骤无论怎么失败，
+      // 都不该把「已经拿到的文件夹」也一起丢掉
       if (e && e.name !== 'AbortError') alertBox(t('app.openFolderFailed', { msg: e.message || e }));
+      return;
     }
+    // 先让文件树出来：权限是用户刚在系统对话框里亲手给的，界面上却要等完项目身份
+    // 迁移、根句柄落库才见得到东西。IndexedDB 慢、被别的标签页挡住、或者企业策略/
+    // 隐私模式直接禁掉时，这中间能空等好几秒甚至一直空着——用户看到的就是
+    // 「允许之后什么都没有，也没有提示」。所以：rootDir 立刻设，身份在后台补
+    const fallbackId = 'name:' + (handle.name || '');
+    let settleIdentity;
+    identityRef.current = { ready: new Promise(resolve => { settleIdentity = resolve; }) };
+    setRestorePrompt(null);
+    setRootDir(handle);
+    onSideTab('files');
+    flashRef.current(t('app.folderOpened', { name: handle.name }));
+    try {
+      const pid = await fs.ensureProjectId(handle);
+      await adoptRootDir(handle, pid || fallbackId);
+      await fs.saveRootHandle(handle);
+      settleIdentity(pid || fallbackId);
+    } catch (e) {
+      // 持久化是加分项：句柄已到手、文件树已显示，这里失败不该打断——但要说出来
+      console.warn('folder opened, persistence failed:', e);
+      setProjectId(fallbackId);
+      settleIdentity(fallbackId);
+    }
+    // 把句柄交给调用方：「新建文件夹」等入口授权后还要继续操作这个目录，
+    // 让它们复用这条加固过的路径，而不是各自再写一份 pickDirectory + 落库
+    return handle;
   }, [t, alertBox, onSideTab, adoptRootDir]);
 
   const closeFolder = useCallback(async () => {
@@ -241,12 +269,27 @@ export function useWorkspace(ui) {
 
   const restoreFolder = useCallback(async () => {
     if (!restorePrompt) return;
-    const perm = await fs.requestPermission(restorePrompt, 'readwrite');
+    let perm;
+    try { perm = await fs.requestPermission(restorePrompt, 'readwrite'); }
+    catch (e) { perm = 'denied'; }   // requestPermission 在没用户激活时会抛：按拒绝处理，下面有提示
     if (perm === 'granted') {
-      const pid = await fs.ensureProjectId(restorePrompt);
-      await adoptRootDir(restorePrompt, pid);
+      const fallbackId = 'name:' + (restorePrompt.name || '');
+      // 与 openFolder 同理：先把文件树放出来，身份与迁移在后台落定
+      let settleIdentity;
+      identityRef.current = { ready: new Promise(resolve => { settleIdentity = resolve; }) };
+      const handle = restorePrompt;
       setRestorePrompt(null);
+      setRootDir(handle);
       onSideTab('files');
+      try {
+        const pid = await fs.ensureProjectId(handle);
+        await adoptRootDir(handle, pid || fallbackId);
+        settleIdentity(pid || fallbackId);
+      } catch (e) {
+        console.warn('folder restored, identity lookup failed:', e);
+        setProjectId(fallbackId);
+        settleIdentity(fallbackId);
+      }
     }
     // 拒绝授权时也吱一声：点了「恢复」却毫无动静，用户只会以为按钮坏了
     else flashRef.current(t('app.permDenied'));
@@ -260,6 +303,9 @@ export function useWorkspace(ui) {
     // 每次 listDir/扫描都返回新的句柄包装对象，只比身份等于「同一个文件能开无数个标签」：
     // 两份 Doc 各有一套 dirty/saved，后保存的那个静默盖掉前一个的未保存改动
     if (exist) { setActiveId(exist.id); return exist; }
+    // 文件夹刚打开、项目身份还在后台落定时：等它落定再建键（见 identityRef）
+    let scope = projectId;
+    if (parentDir && !scope) scope = await identityRef.current.ready;
     try {
       if (info.kind === 'image' || info.kind === 'pdf') {
         const url = await fs.fileBlobUrl(fileHandle);
@@ -270,7 +316,7 @@ export function useWorkspace(ui) {
       const text = await fs.readFileText(fileHandle);
       const tab = makeTab({
         name, path, kind: info.kind, handle: fileHandle, parentDir, text,
-        modeSpec: info.mode, saved: text, historyScope: parentDir ? projectId : '',
+        modeSpec: info.mode, saved: text, historyScope: scope,
         disk: await fs.diskStamp(fileHandle),
       });
       setTabs(ts => ts.concat([tab])); setActiveId(tab.id); setActiveValue(text);
