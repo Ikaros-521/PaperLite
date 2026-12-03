@@ -336,6 +336,21 @@ export function disableThinking(body) {
   return !!kind;
 }
 
+/**
+ * 思维链在「这个模型」上的真实可控性（UI 说明用；请求侧行为仍走 thinkingSwitch）。
+ * DeepSeek 的开关是换模型名而非请求参数：deepseek-reasoner/r1 只会思考、
+ * deepseek-chat/v3 根本不输出思维链——「关不掉」和「开不出」都只能靠换模型解决，
+ * 所以界面要把该换哪个名字直接说出来，而不是只回一句「不支持」。
+ * @returns {{kind:'switchable'}|{kind:'always', swapTo:string}|{kind:'none', swapTo:string}|{kind:'unknown'}}
+ */
+export function cotStatusOf(model) {
+  const m = String(model || '');
+  if (thinkingSwitch(m)) return { kind: 'switchable' };
+  if (/deepseek-reasoner|deepseek-r\d/i.test(m)) return { kind: 'always', swapTo: 'deepseek-chat' };
+  if (/deepseek-chat|deepseek-v\d/i.test(m)) return { kind: 'none', swapTo: 'deepseek-reasoner' };
+  return { kind: 'unknown' };
+}
+
 // Anthropic /v1/messages：system 独立传参、角色需交替、max_tokens 必填；思维链映射为 thinking
 function chatAnthropic(channel, messages, opts) {
   const sys = messages.filter(m => m.role === 'system').map(m => m.content).join('\n\n');

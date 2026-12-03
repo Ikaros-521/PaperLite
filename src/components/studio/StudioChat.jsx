@@ -31,7 +31,7 @@ export default function StudioChat({ mode, setMode, channels, chat, agentEnv, ag
         channels={channels}
         activeChannelId={chat.activeChannelId}
         setActiveChannelId={chat.setActiveChannelId}
-        setChannels={null}
+        setChannels={chat.setChannels}
         onOpenSettings={onOpenSettings}
         buildContext={chat.buildContext}
         messages={chat.messages}

@@ -3,7 +3,7 @@
  * 这些都关系到 API Key 会不会离开本机、坏服务端能不能把标签页拖死。
  */
 import assert from 'node:assert/strict';
-import { chat, fetchModels, testConnection, baseUrlProblem, thinkingSwitch, loadChannels, saveChannels, newChannel, PLATFORM_PRESETS } from '../src/llm.js';
+import { chat, fetchModels, testConnection, baseUrlProblem, thinkingSwitch, cotStatusOf, loadChannels, saveChannels, newChannel, PLATFORM_PRESETS } from '../src/llm.js';
 import { setLang } from '../src/i18n.js';
 
 setLang('zh');
@@ -170,6 +170,17 @@ assert.equal(seen.length, 0, '校验失败不该已经发出请求');
   assert.equal(thinkingSwitch('qwen3-235b-a22b'), 'enable_thinking');
   assert.equal(thinkingSwitch('deepseek-r1'), null, 'R1 属于「无法关闭」，界面要如实说明');
   assert.equal(thinkingSwitch('gpt-4o'), null);
+
+  // UI 用的模型感知判定：DeepSeek 的开关在模型名上（换名而非请求参数），
+  // 界面要把「关了不生效 / 开不出是因为什么、该换哪个名字」说清楚
+  assert.deepEqual(cotStatusOf('deepseek-reasoner'), { kind: 'always', swapTo: 'deepseek-chat' }, 'reasoner 只会思考，出路是换 chat');
+  assert.deepEqual(cotStatusOf('deepseek-r1'), { kind: 'always', swapTo: 'deepseek-chat' });
+  assert.deepEqual(cotStatusOf('DeepSeek-R1-0528'), { kind: 'always', swapTo: 'deepseek-chat' }, '大小写与后缀不挡判定');
+  assert.deepEqual(cotStatusOf('deepseek-chat'), { kind: 'none', swapTo: 'deepseek-reasoner' }, 'chat 不输出思维链，想要推理换 reasoner');
+  assert.deepEqual(cotStatusOf('deepseek-v3.2'), { kind: 'none', swapTo: 'deepseek-reasoner' });
+  assert.deepEqual(cotStatusOf('glm-4.5'), { kind: 'switchable' }, '有显式关闭字段的家族直接可关');
+  assert.deepEqual(cotStatusOf('gpt-4o'), { kind: 'unknown' }, '未知模型如实说未知');
+  assert.deepEqual(cotStatusOf(''), { kind: 'unknown' });
 }
 
 // ---- 不认关闭字段的网关：400 后去掉可选字段重试一次，而不是整条请求失败 ----

@@ -6,7 +6,7 @@ import { stripToolBlocks, parseToolCalls } from '../workspace/agentTools.js';
 import { renderChatMarkdown, splitChatBlocks } from '../engines/markdown.js';
 import { runAgentLoop, agentSystemPrompt, AGENT_APPROVALS, AGENT_APPROVAL_DEFAULT } from '../workspace/agentRuntime.js';
 import { dropTurn, editResend, regenerateFrom, isTurnStart, MAX_SESSIONS } from '../workspace/chatSessions.js';
-import { thinkingSwitch } from '../llm.js';
+import { thinkingSwitch, cotStatusOf } from '../llm.js';
 
 /* AI 对话面板：多渠道选择、上下文范围（选区/段落/全文/检索增强）、流式输出（含思维链）、
  * 代码块操作（复制 / 替换选区 / 插入光标 / 替换全文）、外部提示词注入（诊断点一键修复、
@@ -491,6 +491,19 @@ export default function ChatPanel({ open, onClose, channels, activeChannelId, se
     setReqUsage(null); setRealUsage(null);
   };
 
+  // ◈ 开关的悬停说明按模型给：DeepSeek 这类「开关在模型名上」的家族，
+  // 要把「关了不生效/开不出是因为什么、该换哪个模型」说清楚，而不是一句「不支持」
+  const cotTipFor = (ch) => {
+    if (!ch) return t('chat.cotTip');
+    const st = cotStatusOf(ch.chatModel);
+    if (ch.cot) {
+      if (st.kind === 'none') return t('chat.cotOnNoReasonModel', { swap: st.swapTo });
+      if (st.kind === 'always') return t('chat.cotOffAlwaysModel', { swap: st.swapTo });
+      return t('chat.cotOnTip');
+    }
+    return st.kind === 'always' ? t('chat.cotOffAlwaysModel', { swap: st.swapTo }) : t('chat.cotTip');
+  };
+
   const send = async (preset, opts) => {
     // preset 只接受字符串：onClick={send} 会把事件对象传进来，绝不能当成提问文本
     const q = (typeof preset === 'string' ? preset : input).trim();
@@ -905,13 +918,25 @@ export default function ChatPanel({ open, onClose, channels, activeChannelId, se
                 })()
               ) : (
                 // 开关关着就不画思维链块，但要说清「为什么这条消息还有推理内容」：
-                // 有些模型（GLM-4.5/Qwen3 默认思考、R1 只会思考）不是提示词能关掉的，
-                // 不说清就等于把「状态不同步」从界面挪进了用户脑子里
-                <div className="chat-cot-off" title={t('chat.cotOffWhy')}>
-                  💭 {thinkingSwitch(channel && channel.chatModel)
-                    ? t('chat.cotOffSwitchable', { n: m.reasoning.length })
-                    : t('chat.cotOffAlways', { n: m.reasoning.length })}
-                </div>
+                // 有些模型（GLM-4.5/Qwen3 默认思考、DeepSeek-R1 只会思考）不是提示词
+                // 能关掉的。推理内容本身允许展开查看——「关着」是请求口径，不是把
+                // 已经回来的内容藏起来（旧版藏着，被当成「不能手动开启」）
+                (() => {
+                  const rk = (m.reasoning || '').slice(0, 40);
+                  const switchable = thinkingSwitch(channel && channel.chatModel);
+                  return (
+                    <div className="chat-cot-off-wrap">
+                      <button className="chat-cot-off" title={t('chat.cotOffWhy')}
+                        onClick={() => setShowReasoning(s => ({ ...s, [rk]: !s[rk] }))}>
+                        💭 {switchable
+                          ? t('chat.cotOffSwitchable', { n: m.reasoning.length })
+                          : t('chat.cotOffAlways', { n: m.reasoning.length })}
+                        {showReasoning[rk] ? ' ▾' : ' ▸'}
+                      </button>
+                      {showReasoning[rk] && <div className="cot-body">{m.reasoning}</div>}
+                    </div>
+                  );
+                })()
               )
             ) : null}
             {m.content ? renderWithTools(m.content, m.role === 'assistant') : busy && i === messages.length - 1 ? <span className="typing">{t('chat.thinking')}</span> : null}
@@ -1006,7 +1031,7 @@ export default function ChatPanel({ open, onClose, channels, activeChannelId, se
           <button className={'ct-chip' + (channel && channel.cot ? ' on' : '')}
             disabled={!channel || !setChannels || busy}
             onClick={toggleCot}
-            title={channel && channel.cot ? t('chat.cotOnTip') : t('chat.cotTip')}>
+            title={cotTipFor(channel)}>
             ◈ {t('chat.cotChip')}
           </button>
           {persistFailed && <span className="chat-persist-warn" title={t('chat.persistFailedTip')}>⚠ {t('chat.persistFailed')}</span>}

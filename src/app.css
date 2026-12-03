@@ -444,11 +444,13 @@ select.ct-chip.on { background-image:
 .chat-msg.assistant { background: var(--hover); align-self: flex-start; max-width: 96%; }
 .chat-ctx { font-size: 11px; color: var(--ink-soft); margin-bottom: 4px; }
 .chat-cot { margin-bottom: 6px; }
-/* 思维链开关关着、但渠道仍吐推理时的一行说明：不展示内容，只交代为什么 */
+/* 思维链开关关着、但渠道仍吐推理时的一行说明：点开能看已回来的推理内容 */
 .chat-cot-off {
-  font-size: 11px; color: var(--ink-faint); background: var(--chrome);
-  border: 1px dotted var(--edge); border-radius: 6px; padding: 3px 8px; margin-bottom: 6px; cursor: help;
+  font-size: 11px; color: var(--ink-faint); background: var(--chrome); text-align: left; width: 100%;
+  border: 1px dotted var(--edge); border-radius: 6px; padding: 3px 8px; margin-bottom: 6px; cursor: pointer;
 }
+.chat-cot-off:hover { color: var(--ink-soft); border-color: var(--accent-border); }
+.chat-cot-off-wrap { margin-bottom: 6px; }
 .chat-incomplete {
   font-size: 11.5px; color: var(--warn-strong); background: var(--hover);
   border: 1px solid var(--warn); border-radius: 6px; padding: 3px 8px; margin-top: 6px;
