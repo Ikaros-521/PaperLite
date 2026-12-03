@@ -34,14 +34,26 @@ export default function KnowledgePanel({ studio }) {
         {studio.kbBusy && studio.kbBusy.done != null
           ? t('rs.kb.scanning', { done: studio.kbBusy.done, total: studio.kbBusy.total })
           : t('rs.kb.drop')}
-        <input ref={fileRef} type="file" multiple hidden
-          accept=".pdf,.bib,.md,.markdown,.txt,.tex"
-          onChange={e => { if (e.target.files && e.target.files.length) studio.importFiles(e.target.files); e.target.value = ''; }} />
       </div>
+      {/* 隐藏 input 必须放在可点击拖放区的外面：程序化 .click() 派发的 click 事件会
+          冒泡，input 在拖放区里面时每次打开对话框都把 onClick 再触发一遍 */}
+      <input ref={fileRef} type="file" multiple hidden
+        accept=".pdf,.bib,.md,.markdown,.txt,.tex"
+        onChange={e => {
+          // 先快照再重置：e.target.value='' 会把 FileList 换成空列表，而
+          // importFiles 内部第一个 await 之后再读它就只剩 0 个文件（点选导入
+          // 静默失败的根因）。File 对象本身不受重置影响，普通数组永远安全
+          const files = e.target.files ? Array.from(e.target.files) : [];
+          e.target.value = '';
+          if (files.length) studio.importFiles(files);
+        }} />
       {studio.kbNotice ? <div className="rs-kb-note">{studio.kbNotice}</div> : null}
 
       <div className="rs-kb-acts">
-        <button className="btn sm" onClick={() => studio.syncKb()} disabled={studio.kbBusy}>⟳ {t('rs.kb.import')}</button>
+        <button className="btn sm" disabled={studio.kbBusy} onClick={() => fileRef.current && fileRef.current.click()}>📄 {t('rs.kb.import')}</button>
+        {/* 这一颗是「重新扫描」（对齐 literature/ 与挂载文件夹的磁盘现状），
+            不是导入——导入走上面的拖放区或「导入文献」按钮 */}
+        <button className="btn sm" onClick={() => studio.syncKb()} disabled={studio.kbBusy}>⟳ {t('rs.kb.rescan')}</button>
         <button className="btn sm" onClick={() => studio.mountFolder()}>📁 {t('rs.kb.mount')}</button>
       </div>
       {studio.mounts.length ? (

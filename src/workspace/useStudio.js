@@ -27,6 +27,17 @@ import { makeStudioExecutor } from './studioTools.js';
 const MANIFEST_PATH = 'research/studio.json';
 const HOT_DEBOUNCE_MS = 600;
 
+// 跳过原因码 → 文案键（kbStore 返回稳定码，界面按当前语言翻译）
+const REASON_KEYS = {
+  unsupported: 'rs.kb.reasonUnsupported',
+  too_large: 'rs.kb.reasonTooLarge',
+  limit: 'rs.kb.reasonLimit',
+  io: 'rs.kb.reasonIo',
+  binary: 'rs.kb.reasonBinary',
+  empty: 'rs.kb.reasonEmpty',
+};
+const reasonKey = code => (code && REASON_KEYS[code]) || 'rs.kb.reasonGeneric';
+
 export function useStudio(deps) {
   const {
     rootDir, projectId, tabsRef, setTabs, tabPath, setTreeKey, snapshotTab,
@@ -166,7 +177,8 @@ export function useStudio(deps) {
     return rows;
   }, [projectId]);
 
-  // 同步项目 literature/ 与全部挂载文件夹（增量 + 对账）
+  // 同步项目 literature/ 与全部挂载文件夹（增量 + 对账）。
+  // 跳过/失败要如实报告——「部分文件读不到」静默等于让用户猜原因
   const syncKb = useCallback(async () => {
     const root = typeof rootDir === 'function' ? rootDir() : rootDir;
     if (!root) return;
@@ -174,15 +186,27 @@ export function useStudio(deps) {
     setKbNotice('');
     try {
       if (!driverRef.current) driverRef.current = await openKbDriver();
+      const L = getLang();
+      const issues = [];
+      const onProgress = p => {
+        if (p.skip) issues.push({ name: p.current, code: p.skip });
+        else if (p.fail) issues.push({ name: p.current, code: 'crashed' });
+      };
       const litDir = await root.getDirectoryHandle('literature', { create: true });
-      const stats = await syncKbSource({ root: { kind: 'project', projectId, dirHandle: litDir }, driver: driverRef.current });
+      const stats = await syncKbSource({ root: { kind: 'project', projectId, dirHandle: litDir }, driver: driverRef.current, onProgress });
       for (const m of mountsRef.current) {
         const perm = await fs.queryPermission(m.handle, 'read');
         if (perm !== 'granted') continue;   // 没授权的挂载本轮跳过，等「重新授权」
-        await syncKbSource({ root: { kind: 'mount', mountId: m.id, dirHandle: m.handle }, driver: driverRef.current });
+        await syncKbSource({ root: { kind: 'mount', mountId: m.id, dirHandle: m.handle }, driver: driverRef.current, onProgress });
       }
       await refreshKbRows();
-      if (stats && (stats.added || stats.removed)) setKbNotice(tr(getLang(), 'rs.kb.added', { n: stats.added }));
+      const parts = [];
+      if (stats.added) parts.push(tr(L, 'rs.kb.added', { n: stats.added }));
+      if (stats.removed) parts.push(tr(L, 'rs.kb.removed', { n: stats.removed }));
+      const shown = issues.slice(0, 3);
+      for (const it of shown) parts.push(tr(L, 'rs.kb.skip', { name: it.name, reason: tr(L, reasonKey(it.code)) }));
+      if (issues.length > shown.length) parts.push(tr(L, 'rs.kb.skipMore', { n: issues.length - shown.length }));
+      setKbNotice(parts.join('；'));
     } catch (e) {
       setKbNotice(String((e && e.message) || e));
     } finally {
@@ -214,20 +238,44 @@ export function useStudio(deps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rootDir, projectId]);
 
+  // 单文件导入必须逐个隔离失败：一个加密 PDF 抛错不该吞掉同批其它文献，
+  // 更不该跳过末尾的 refreshKbRows（那样已成功的也看不见——「导入没有用」的主诉之一）。
+  // fileList 必须在函数第一行转成普通数组：input 的 FileList 会被 value='' 重置清空、
+  // dataTransfer 在 drop 事件结束后进入禁用态——任何 await 之后再读都是空列表
+  // （点选导入静默失败的根因就是它）
   const importFiles = useCallback(async (fileList) => {
+    const files = Array.from(fileList || []);
+    if (!files.length) return { ok: false };
     const root = typeof rootDir === 'function' ? rootDir() : rootDir;
     if (!root) return { ok: false };
     setKbBusy(true);
     let added = 0;
+    const issues = [];
     try {
-      const litDir = await root.getDirectoryHandle('literature', { create: true });
       if (!driverRef.current) driverRef.current = await openKbDriver();
-      for (const f of Array.from(fileList || [])) {
-        const r = await importKbFile({ dirHandle: litDir, projectId, file: f, driver: driverRef.current });
-        if (r && r.ok) added++;
+      if (!projectId) {
+        // 身份没落地时写入的行挂在错误的 key 下，之后永远看不见——如实让用户等一拍
+        setKbNotice(tr(getLang(), 'rs.kb.waitingIdentity'));
+        return { ok: false };
+      }
+      const litDir = await root.getDirectoryHandle('literature', { create: true });
+      for (const f of files) {
+        try {
+          const r = await importKbFile({ dirHandle: litDir, projectId, file: f, driver: driverRef.current });
+          if (r && r.ok) added++;
+          else if (r && r.skip) issues.push({ name: f.name, code: r.skip });
+        } catch (e) {
+          issues.push({ name: f.name, code: 'crashed', msg: String((e && e.message) || e) });
+        }
       }
       await refreshKbRows();
-      if (added) setKbNotice(tr(getLang(), 'rs.kb.added', { n: added }));
+      const L = getLang();
+      const parts = [];
+      if (added) parts.push(tr(L, 'rs.kb.added', { n: added }));
+      const shown = issues.slice(0, 3);
+      for (const it of shown) parts.push(tr(L, 'rs.kb.skip', { name: it.name, reason: it.msg || tr(L, reasonKey(it.code)) }));
+      if (issues.length > shown.length) parts.push(tr(L, 'rs.kb.skipMore', { n: issues.length - shown.length }));
+      if (parts.length) setKbNotice(parts.join('；'));
       return { ok: true, added };
     } catch (e) {
       setKbNotice(tr(getLang(), 'rs.kb.fail', { msg: String((e && e.message) || e) }));

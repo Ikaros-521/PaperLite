@@ -565,9 +565,10 @@ export default function App() {
   const chat = useChatSessions({ projectKey: chatKey, persist: agentCfg.persist !== false });
   const chatMessages = chat.messages;
   const setChatMessages = chat.setMessages;
-  // 工作台的研究对话是独立的会话空间（studio: 前缀），与编辑器聊天互不串
+  // 工作台的研究对话是独立的会话空间（studio: 前缀），与编辑器聊天互不串；
+  // 研究会话生命周期更长，额度放宽到 16 条（编辑器保持默认 8）
   const studioKey = rootDir ? ('studio:' + (projectId || 'draft')) : 'studio-draft';
-  const studioChat = useChatSessions({ projectKey: studioKey, persist: agentCfg.persist !== false });
+  const studioChat = useChatSessions({ projectKey: studioKey, persist: agentCfg.persist !== false, maxSessions: 16 });
   // 沉浸模式：涂在 <body> 上让 CSS 隐藏全部外壳；片段变更即落盘（失败静默，编辑仍在内存）
   useEffect(() => { document.body.classList.toggle('pl-zen', zen); }, [zen]);
   // 工作台同样用 body class 隐藏主布局（#layout 不能卸载：CodeMirror 实例在里面）

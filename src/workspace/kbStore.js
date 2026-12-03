@@ -25,7 +25,7 @@ export const KB_DB_NAME = 'paperlite-kb';
 export const KB_DB_VERSION = 1;
 export const KB_STORE = 'docs';
 export const KB_DOC_MAX = 300;
-const KB_PDF_MAX_BYTES = 20 * 1024 * 1024;
+const KB_PDF_MAX_BYTES = 50 * 1024 * 1024;
 const KB_TEXT_MAX_BYTES = 2 * 1024 * 1024;
 export const KB_TYPES = { pdf: '.pdf', bib: '.bib', md: '.md', txt: '.txt', tex: '.tex' };
 const WALK_DEPTH_MAX = 2;
@@ -166,7 +166,7 @@ export async function syncKbSource({ root, driver, signal, onProgress, extractPd
       size = st.size; mtime = st.lastModified;
     } catch (e) { stats.failed++; continue; }
     if (prev && prev.size === size && prev.mtime === mtime) { stats.skipped++; continue; }
-    if (total >= KB_DOC_MAX) { stats.skipped++; continue; }
+    if (total >= KB_DOC_MAX) { stats.skipped++; if (onProgress) onProgress({ done, total: wanted.size, current: f.name, skip: 'limit' }); continue; }
     try {
       const row = await buildDocRow({ id, name: f.name, path: f.path, type: f.type, size, mtime, handle: f.handle, extractPdf });
       if (row && row.skip) { stats.skipped++; if (onProgress) onProgress({ done, total: wanted.size, current: f.name, skip: row.skip }); }
@@ -194,10 +194,13 @@ export async function importKbFile({ dirHandle, projectId, file, driver, extract
   const writable = await handle.createWritable();
   await writable.write(file);
   await writable.close();
+  // 行的 size/mtime 必须取「落盘后」的 stat：拿原 File 的 lastModified 存行，
+  // 与磁盘上的新 mtime 对不上，下一次同步会把这份文献整份重抽一遍
+  const written = await handle.getFile();
   const row = await buildDocRow({
     id: 'lit:' + projectId + ':' + name,
-    name, path: name, type, size: file.size, mtime: file.lastModified,
-    file, extractPdf,
+    name, path: name, type, size: written.size, mtime: written.lastModified,
+    file: written, extractPdf,
   });
   if (!driver) return row && !row.skip ? { ok: true, row } : { skip: row && row.skip };
   if (row && !row.skip) {

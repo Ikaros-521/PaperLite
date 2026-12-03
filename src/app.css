@@ -1620,6 +1620,24 @@ body.pl-studio #layout { display: none; }
 /* 对话视图：嵌入的 ChatPanel 填满中栏（覆盖浮层定位） */
 .rs-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 10px 14px 14px 18px; }
 .rs-chat-modes { display: flex; gap: 6px; padding-bottom: 8px; align-items: center; }
+/* 会话历史条：显式的新建/切换/删除（数据隔离在 IndexedDB，每条会话各自成行） */
+.rs-sessions { display: flex; align-items: center; gap: 6px; padding-bottom: 8px; min-height: 26px; }
+.rs-sess-new { flex: none; width: 24px; height: 24px; border: 1px solid var(--line); background: var(--paper);
+  border-radius: 6px; cursor: pointer; color: var(--ink-soft); font-size: 13px; line-height: 1; }
+.rs-sess-new:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-deep); }
+.rs-sess-new:disabled { opacity: .5; cursor: not-allowed; }
+.rs-sess-list { display: flex; gap: 6px; overflow-x: auto; min-width: 0; align-items: center; }
+.rs-sess { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--line); background: var(--paper);
+  border-radius: 999px; padding: 1px 4px 1px 9px; flex: none; max-width: 210px; }
+.rs-sess.on { border-color: var(--accent); background: var(--hover); }
+.rs-sess-t { border: 0; background: none; font-size: 11.5px; color: var(--ink-soft); cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; padding: 3px 0; }
+.rs-sess.on .rs-sess-t { color: var(--accent-deep); font-weight: 600; }
+.rs-sess-x { border: 0; background: none; color: var(--ink-faint); cursor: pointer; font-size: 10px; padding: 3px 4px; }
+.rs-sess-x:hover:not(:disabled) { color: var(--seal); }
+.rs-sess-x:disabled { opacity: .4; cursor: not-allowed; }
+.rs-sess-empty { font-size: 11px; color: var(--ink-faint); }
+.rs-sess-hint { flex: none; font-size: 10.5px; color: var(--ink-faint); margin-left: auto; }
 #chatPanel.embedded { position: relative; top: auto; right: auto; bottom: auto; left: auto;
   width: auto; flex: 1; min-height: 0; border-radius: 10px; border: 1px solid var(--line); box-shadow: none; }
 

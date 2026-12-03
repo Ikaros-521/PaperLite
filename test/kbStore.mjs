@@ -21,8 +21,19 @@ function fakeFile(f) {
         arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
       };
     },
-    // importKbFile 的复制路径用；测试只关心「调用不炸」
-    async createWritable() { return { async write() {}, async close() {} }; },
+    // importKbFile 的复制路径用：捕获写入内容到 f（真实句柄落盘后 getFile 读到的就是它）
+    async createWritable() {
+      return {
+        async write(data) {
+          if (typeof data === 'string') { f.text = data; f.size = data.length; }
+          else if (data && typeof data.text === 'function') {
+            f.text = await data.text();
+            f.size = typeof data.size === 'number' ? data.size : f.text.length;
+          }
+        },
+        async close() {},
+      };
+    },
   };
 }
 function fakeDir(entries) {
@@ -127,9 +138,12 @@ const extractPdf = async () => ({
   const r = await importKbFile({ dirHandle, projectId: 'p9', file, driver, extractPdf });
   assert.ok(r.ok && r.row.chunks.length === 2, '导入即建行');
   assert.ok(writes.includes('paper.pdf'), '复制进 literature/');
+  // 行的 mtime 用落盘后的 stat（fake 落盘不改动 mtime，仍为 fake 的 1），下次同步不重抽
+  assert.equal(r.row.mtime, 1);
   assert.equal((await importKbFile({ dirHandle, projectId: 'p9', file: { name: 'song.mp3', size: 1, lastModified: 1, text: async () => 'x' }, driver })).skip, 'unsupported', '不支持类型拒绝');
   const noDriver = await importKbFile({ dirHandle, projectId: 'p9', file: { name: 'n.md', size: 5, lastModified: 1, text: async () => 'hello' } });
   assert.ok(noDriver.ok, '无驱动也能建行（返回给调用方）');
+  assert.equal(noDriver.row.chunks[0].text, 'hello', '落盘内容（createWritable 捕获）是建行依据');
 }
 
 /* ---------- extractTextChunks 直测 ---------- */
@@ -150,9 +164,11 @@ const extractPdf = async () => ({
     await driver.put('docs', { id: 'm:mfill:f' + i + '.md', updatedAt: i, name: 'f' + i, type: 'md', chunks: [{ text: 'x' }] });
   }
   const dir = fakeDir({ 'new.md': fakeFile({ name: 'new.md', text: 'fresh' }) });
-  const stats = await syncKbSource({ root: { kind: 'project', projectId: 'pX', dirHandle: dir }, driver });
+  const skips = [];
+  const stats = await syncKbSource({ root: { kind: 'project', projectId: 'pX', dirHandle: dir }, driver, onProgress: p => { if (p.skip) skips.push({ name: p.current, code: p.skip }); } });
   assert.equal(stats.added, 0, '满库后不再新增');
   assert.equal(stats.skipped, 1, '新文件被记为跳过');
+  assert.deepEqual(skips, [{ name: 'new.md', code: 'limit' }], '超限跳过带原因上报');
 }
 
 console.log('kbStore: all tests passed');

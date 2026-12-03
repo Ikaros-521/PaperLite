@@ -29,7 +29,12 @@ function writePointer(projectKey, sessionId) {
   } catch (e) { /* 存不下只是下次回到最新一条会话，不影响本轮对话 */ }
 }
 
-export function useChatSessions({ projectKey, persist = true }) {
+export function useChatSessions({ projectKey, persist = true, maxSessions }) {
+  // 会话上限可配：研究工作台的研究对话生命周期更长，给它比编辑器默认更宽的额度。
+  // 非法值回落默认，上限钳到 50（库里每条会话自成一行，放宽不挤占别人的配额）
+  const cap = Number.isFinite(maxSessions) && maxSessions >= 1
+    ? Math.min(50, Math.round(maxSessions))
+    : MAX_SESSIONS;
   const [sessions, setSessions] = useState([]);
   const [activeId, setActiveId] = useState('');
   const activeRef = useRef('');
@@ -137,11 +142,11 @@ export function useChatSessions({ projectKey, persist = true }) {
         if (!dirtyRef.current.size) retryRef.current = 0;
         // 淘汰以库为准：内存列表可能滞后一帧，按它算会留下多出来的旧行
         const rows = await m.listSessions(owner);
-        const keep = evictSessions(rows, activeRef.current, MAX_SESSIONS);
+        const keep = evictSessions(rows, activeRef.current, cap);
         const keepIds = new Set(keep.map(s => s.id));
         const dropped = rows.filter(s => !keepIds.has(s.id));
         for (const d of dropped) await m.deleteSession(owner, d.id);
-        setSessions(prev => evictSessions(prev, activeRef.current, MAX_SESSIONS));
+        setSessions(prev => evictSessions(prev, activeRef.current, cap));
       } catch (e) { ids.forEach(i => dirtyRef.current.add(i)); }
     }, SAVE_DEBOUNCE_MS);
     return () => clearTimeout(timer);
@@ -165,11 +170,11 @@ export function useChatSessions({ projectKey, persist = true }) {
     const key = ownerKeyRef.current || keyRef.current;
     if (!key) return null;
     const s = newSession(key);
-    setSessions(prev => evictSessions([s, ...prev], s.id, MAX_SESSIONS));
+    setSessions(prev => evictSessions([s, ...prev], s.id, cap));
     setActive(s.id);
     // 不立刻写库：新建后一个字都没说的会话不该占掉一条历史位
     return s;
-  }, []);
+  }, [cap]);
 
   const switchSession = useCallback((id) => {
     if (sessions.some(s => s.id === id)) setActive(id);
@@ -193,11 +198,11 @@ export function useChatSessions({ projectKey, persist = true }) {
     const source = sessions.find(s => s.id === activeId);
     if (!source) return null;
     const s = { ...newSession(key), messages: forkMessages(source.messages, index), title: forkTitle(source) };
-    setSessions(prev => evictSessions([s, ...prev], s.id, MAX_SESSIONS));
+    setSessions(prev => evictSessions([s, ...prev], s.id, cap));
     setActive(s.id);
     try { const m = await import('./taskStore.js'); await m.saveSession({ ...s, projectKey: key }); } catch (e) { /* 同上 */ }
     return s;
-  }, [sessions, activeId]);
+  }, [sessions, activeId, cap]);
 
   const active = sessions.find(s => s.id === activeId) || null;
   return {
