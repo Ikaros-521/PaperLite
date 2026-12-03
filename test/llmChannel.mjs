@@ -183,6 +183,44 @@ assert.equal(seen.length, 0, '校验失败不该已经发出请求');
   assert.deepEqual(cotStatusOf(''), { kind: 'unknown' });
 }
 
+// ---- 多条 system 合并成开头一条：智谱等网关只认开头一条 system，中段再出现直接 400 ----
+// Agent 模式的「人格 + 项目简报」就是两条 system，而「测试连接」只发一条 user——
+// 所以渠道测试永远正常、Agent 一用就报错。合并对所有 OpenAI 兼容网关无损。
+{
+  const bodies = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (u, opts) => {
+    bodies.push(JSON.parse(opts.body));
+    return okJson({ choices: [{ message: { content: 'ok' } }] });
+  };
+  try {
+    const ch = { protocol: 'openai', baseUrl: 'https://x.test/v1', chatModel: 'm', apiKey: 'k' };
+    // 关着 cot 发（避免思维链引导 system 混进来干扰断言）
+    const savedCot = ch.cot; ch.cot = false;
+    await chat(ch, [
+      { role: 'system', content: 'SYS-A 人格' },
+      { role: 'user', content: 'q1' },
+      { role: 'assistant', content: 'a1' },
+      { role: 'system', content: 'SYS-B 简报' },
+      { role: 'user', content: 'q2' },
+    ], { stream: false });
+    ch.cot = savedCot;
+    const msgs = bodies[0].messages;
+    assert.equal(msgs.length, 4, '两条 system 并成一条');
+    assert.equal(msgs[0].role, 'system');
+    assert.ok(msgs[0].content.includes('SYS-A') && msgs[0].content.includes('SYS-B'), '合并内容按原顺序保留');
+    assert.equal(msgs.filter(m => m.role === 'system').length, 1, '只剩开头一条 system');
+    assert.deepEqual(msgs.slice(1).map(m => m.role + ':' + m.content), ['user:q1', 'assistant:a1', 'user:q2'], '其余消息相对顺序不动');
+
+    // 没有 system 时原样透传（不做无意义的重建）
+    await chat(ch, [{ role: 'user', content: 'q' }], { stream: false });
+    assert.equal(bodies[1].messages.length, 1);
+    assert.deepEqual(bodies[1].messages[0], { role: 'user', content: 'q' });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+
 // ---- 不认关闭字段的网关：400 后去掉可选字段重试一次，而不是整条请求失败 ----
 {
   let n = 0;

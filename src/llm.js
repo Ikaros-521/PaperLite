@@ -308,8 +308,26 @@ function chatOpenAI(channel, messages, opts) {
       ...body.messages
     ];
   }
+  // 智谱等网关对 messages 有额外校验：system 只认开头一条，中段再出现直接 400
+  // （Agent 模式的「人格 + 项目简报」就是两条 system——测试连接只发一条 user，
+  // 所以永远测不出来）。合并成开头一条对所有 OpenAI 兼容网关都成立：内容不动、
+  // 只动位置；Anthropic 分支本来就合并（见 chatAnthropic）。
+  body.messages = mergeSystemMessages(body.messages);
 
   return parseOpenAIStream(url(channel, '/chat/completions'), channel, body, opts);
+}
+
+/** 所有 system 消息抽出、按原顺序合并成开头一条；其余消息保持原相对顺序 */
+export function mergeSystemMessages(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  const systems = [];
+  const rest = [];
+  for (const m of list) {
+    if (m && m.role === 'system' && m.content) systems.push(m.content);
+    else rest.push(m);
+  }
+  if (!systems.length) return list;
+  return [{ role: 'system', content: systems.join('\n\n') }, ...rest];
 }
 
 /**

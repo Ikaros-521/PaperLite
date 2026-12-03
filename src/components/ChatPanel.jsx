@@ -375,7 +375,6 @@ export default function ChatPanel({ open, onClose, channels, activeChannelId, se
 
   // ---- Agent 模式：模型经文本协议调工具，循环执行直到给出最终回答 ----
   const runAgent = async (q, opts) => {
-    const brief = agentEnv.buildBrief();
     const plan = !agentCfg || agentCfg.plan !== false;
     // 重新生成时消息列表刚被截过，本帧的 messages 还是旧闭包，必须吃调用方给的那份
     const turn = ((opts && opts.history) || messages).concat([{ role: 'user', content: q }]);
@@ -388,6 +387,9 @@ export default function ChatPanel({ open, onClose, channels, activeChannelId, se
     abortRef.current = ac;
     publish(turn);
     try {
+      // buildBrief 要在 try 里：宿主简报抛错时走 catch 显示「请求失败」，
+      // 在 try 外抛就是一次无声无息的死亡——busy 灯都不亮，看起来像「没法使用」
+      const brief = agentEnv.buildBrief();
       const { usage, task, raw, answer, incomplete } = await runAgentLoop({
         channel,
         messages: turn,
