@@ -152,7 +152,7 @@ function buildLatexHint(refCompletionRef, completionRef) {
  * 查找/替换用自带的 FindReplace 面板（addon 的对话框没有跳转按钮与匹配计数）。
  * 诊断：行号左侧 gutter 红橙点（点击触发 AI 修复）+ 行内波浪线（VSCode 风格）。
  * 选中内容后在行号列旁弹出 AI 快捷条（对话 / 润色 / 翻译），动作交给上层 onSelectionAction。 */
-export default function EditorPane({ doc, onChange, onInit, onScrollRatio, onSave, diagnostics, onFixIssue, findReq, spellcheck, grammarCheck, aiProofread, aiChannel, typewriter, refCompletion, completion, onImageFile, onForwardSync, onSelectionAction }) {
+export default function EditorPane({ doc, onChange, onInit, onScrollRatio, onSave, onBlur, diagnostics, onFixIssue, findReq, spellcheck, grammarCheck, aiProofread, aiChannel, typewriter, refCompletion, completion, onImageFile, onForwardSync, onSelectionAction }) {
   const hostRef = useRef(null);
   const cmRef = useRef(null);
   const marksRef = useRef([]);
@@ -162,7 +162,7 @@ export default function EditorPane({ doc, onChange, onInit, onScrollRatio, onSav
   const [selPop, setSelPop] = useState(null);
   const draggingRef = useRef(false);
   const cb = useRef({});
-  cb.current = { onChange, onInit, onScrollRatio, onSave, onFixIssue, onImageFile, onForwardSync, onSelectionAction };
+  cb.current = { onChange, onInit, onScrollRatio, onSave, onBlur, onFixIssue, onImageFile, onForwardSync, onSelectionAction };
   const refCompletionRef = useRef(refCompletion);
   refCompletionRef.current = refCompletion;
   const completionRef = useRef(completion);
@@ -393,6 +393,7 @@ export default function EditorPane({ doc, onChange, onInit, onScrollRatio, onSav
     inp.setAttribute('autocorrect', 'off');
     inp.setAttribute('autocapitalize', 'off');
     cm.on('change', () => cb.current.onChange && cb.current.onChange(cm.getDoc(), cm.getValue()));
+    cm.on('blur', () => cb.current.onBlur && cb.current.onBlur());
     cm.on('change', scheduleSpell);
     cm.on('change', scheduleGrammar);
     cm.on('change', scheduleAIProof);

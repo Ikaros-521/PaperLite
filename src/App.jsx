@@ -50,6 +50,7 @@ import { LS_LANG, detectLang, getLang, setLang as setModuleLang, tr } from './i1
 import { detectTheme, applyTheme } from './theme.js';
 import { saveState } from './saveState.js';
 import { makeTab } from './workspace/tabModel.js';
+import { loadEditorSettings, saveEditorSettings } from './workspace/autoSave.js';
 import { useWorkspace } from './workspace/useWorkspace.js';
 import { useCompile } from './workspace/useCompile.js';
 import { buildLLMContext, aiFixIssuePrompt, agentProjectBrief } from './workspace/chatContext.js';
@@ -103,6 +104,9 @@ export default function App() {
   const [treeKey, setTreeKey] = useState(0);
   const [sideTab, setSideTab] = useState('outline');
 
+  const [editorSettings, setEditorSettings] = useState(() => loadEditorSettings());
+  const [syncScroll, setSyncScroll] = useState(editorSettings.syncScroll);
+
   // ---- 工作区：标签 / 草稿 / 文件夹 / 保存 / 版本历史（与移动端 #/m 共用同一份编排）----
   const {
     tabs, setTabs, tabsRef, activeId, setActiveId, activeValue, setActiveValue,
@@ -112,10 +116,12 @@ export default function App() {
     openFolder, closeFolder, restoreFolder, openFileTab,
     newFile, makeCopy, uploadFiles, saveTabAs, saveActive, closeTab,
     addDraft, renameTabPath, dropDeletedTabs,
-    onDocChange: applyDocChange, touchDrafts,
+    onDocChange: applyDocChange, touchDrafts, flushAutoSave,
   } = useWorkspace({
     t, flash, alertBox: alert, confirm: showConfirm, prompt: showPrompt,
     onTreeChanged: () => setTreeKey(n => n + 1), onSideTab: setSideTab,
+    autoSave: editorSettings.autoSave,
+    autoSaveDelay: editorSettings.autoSaveDelay,
     // 主文档 pin 是唯一按路径存在 localStorage 里、又不在标签同步链路里的设置
     onPathsRenamed: (from, to) => { if (renameMainDocEntry(from, to)) setMainDocSetting(loadMainDocSetting()); },
     // 文件树删除同理：pin 指向被删文件（或被删文件夹之下）时要清掉，否则旧路径
@@ -150,24 +156,6 @@ export default function App() {
     } catch (e) { return { sidebar: SIDEBAR_DEFAULT, split: SPLIT_DEFAULT }; }
   });
   const [zoom, setZoom] = useState(1);
-  const [editorSettings, setEditorSettings] = useState(() => {
-    try {
-      const s = JSON.parse(localStorage.getItem('paperlite.editor-settings') || '{}');
-      return {
-        fontSize: [12,14,16,18,20].includes(s.fontSize) ? s.fontSize : 14,
-        lineWrapping: s.lineWrapping !== false,
-        syncScroll: s.syncScroll !== false,
-        spellcheck: s.spellcheck !== false,
-        autoCompile: ['off', 'save', 'idle'].includes(s.autoCompile) ? s.autoCompile : 'off',
-        vimMode: s.vimMode === true,
-        grammarCheck: s.grammarCheck === true,
-        aiProofread: s.aiProofread === true,
-        typewriter: s.typewriter === true,
-      };
-    }
-    catch { return { fontSize: 14, lineWrapping: true, syncScroll: true, spellcheck: true, autoCompile: 'off', vimMode: false, grammarCheck: false, aiProofread: false, typewriter: false }; }
-  });
-  const [syncScroll, setSyncScroll] = useState(editorSettings.syncScroll);
   const [fileDialog, setFileDialog] = useState(null);
   const [citeOpen, setCiteOpen] = useState(false);
   // 沉浸模式：隐藏全部外壳只留编辑/预览；Esc 退出。自定义片段存 localStorage
@@ -471,6 +459,7 @@ export default function App() {
       // 追加发生在未挂载的 Doc 上，不经过编辑器的 change 事件——手动补脏标记，
       // 否则关闭标签时会跳过「未保存确认」把刚追加的条目一起丢掉
       setTabs(ts => ts.map(x => x.doc === target.doc ? { ...x, dirty: x.doc.getValue() !== x.saved } : x));
+      touchDrafts();
     }
     // 回到原文档光标处插 \cite：直接写 Doc，不依赖当前编辑器挂载的是哪个文档
     const pos = cur.doc.getCursor();
@@ -620,7 +609,7 @@ export default function App() {
 
   useEffect(() => {
     const settings = { ...editorSettings, syncScroll };
-    try { localStorage.setItem('paperlite.editor-settings', JSON.stringify(settings)); } catch { /* ignore */ }
+    saveEditorSettings(settings);
     const c = cmRef.current;
     if (c) {
       c.setOption('lineWrapping', settings.lineWrapping);
@@ -1562,6 +1551,7 @@ export default function App() {
               onInit={(c) => { cmRef.current = c; setCmReady(x => x + 1); }}
               onScrollRatio={handleScrollRatio}
               onSave={saveActiveAuto}
+              onBlur={flushAutoSave}
               diagnostics={visibleIssues}
               onFixIssue={aiFixIssue}
               findReq={findReq}

@@ -21,6 +21,7 @@ import { ENGINE_LABEL, ENGINE_STATUS_LABEL } from './shared/labels'
 import { SCALE_IDS } from './shared/scale'
 import { useKeyboardInset } from './shared/hooks'
 import { THEME_IDS, applyTheme, detectTheme } from '../../theme.js'
+import { AUTO_SAVE_MODES } from '../../workspace/autoSave.js'
 import { wordCount } from '../../fileActions.js'
 
 /**
@@ -197,6 +198,18 @@ function SettingsTab() {
           </List.Item>
         </List>
         <List header={ws.t('mb.sh.groupUi')}>
+          <List.Item>
+            <div style={{ marginBottom: 8 }}>{ws.t('file.autoSave')}</div>
+            <Selector
+              value={[ws.autoSave]}
+              onChange={v => {
+                const next = (v[0] || ws.autoSave) as typeof ws.autoSave
+                ws.setAutoSave(next)
+                Toast.show({ content: ws.t('file.as.' + next), icon: 'success' })
+              }}
+              options={AUTO_SAVE_MODES.map(m => ({ label: ws.t('file.as.' + m), value: m }))}
+            />
+          </List.Item>
           {/* 与桌面「手机版」对称：改 hash 后 reload，让 main.jsx 重新决定渲染哪棵树 */}
           <List.Item
             clickable

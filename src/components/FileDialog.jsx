@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useT } from '../useI18n.js';
 import { THEME_IDS } from '../theme.js';
 import { validateSnippetName, nextSnippetId } from '../snippets.js';
+import { AUTO_SAVE_MODES, AUTO_SAVE_DELAYS } from '../workspace/autoSave.js';
 
 export default function FileDialog({ mode, onClose, name, counts, selectionCounts, settings, onSettings, engines, engine, setEngine, mainDoc, mainDocOptions, onMainDoc, onSource, onPdf, pdfAvailable, compiledPdf, busy, theme, setTheme, snippets, onSnippets }) {
   const t = useT();
@@ -49,6 +50,15 @@ export default function FileDialog({ mode, onClose, name, counts, selectionCount
           <option value="auto">{t('file.mainDocAuto')}</option>
           {(mainDocOptions || []).map(o => <option key={o.path} value={o.path}>{o.label}</option>)}
         </select><span className="hint">{t('file.mainDocHint')}</span></label>
+        <label>{t('file.autoSave')}<select value={settings.autoSave || 'afterDelay'} onChange={e => onSettings({ ...settings, autoSave: e.target.value })}>
+          {AUTO_SAVE_MODES.map(m => <option key={m} value={m}>{t('file.as.' + m)}</option>)}
+        </select></label>
+        {(settings.autoSave || 'afterDelay') === 'afterDelay' && (
+          <label>{t('file.autoSaveDelay')}<select value={settings.autoSaveDelay || 1500} onChange={e => onSettings({ ...settings, autoSaveDelay: Number(e.target.value) })}>
+            {AUTO_SAVE_DELAYS.map(ms => <option key={ms} value={ms}>{ms >= 1000 ? (ms / 1000) + 's' : ms + 'ms'}</option>)}
+          </select></label>
+        )}
+        <span className="hint">{t('file.autoSaveHint')}</span>
         <label>{t('file.autoCompile')}<select value={settings.autoCompile || 'off'} onChange={e => onSettings({ ...settings, autoCompile: e.target.value })}>
           <option value="off">{t('file.acOff')}</option>
           <option value="save">{t('file.acSave')}</option>

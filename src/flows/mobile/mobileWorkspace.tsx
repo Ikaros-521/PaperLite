@@ -14,6 +14,7 @@ import { useChatSessions } from '../../workspace/useChatSessions.js'
 import { hasDocumentclass } from '../../mainDoc.js'
 import { buildLLMContext } from '../../workspace/chatContext.js'
 import { makeTab } from '../../workspace/tabModel.js'
+import { loadEditorSettings, saveEditorSettings } from '../../workspace/autoSave.js'
 import { infoFor } from '../../fileTypes.js'
 import { collectBibKeys } from '../../projectIndex.js'
 import { makeBibKey, entryToBibTeX, referencedBibFiles } from '../../citation.js'
@@ -135,6 +136,9 @@ interface MobileWorkspaceValue {
   scale: ScaleId
   setScale: (scale: ScaleId) => void
   scaleFont: number
+  autoSave: 'off' | 'afterDelay' | 'onFocusChange'
+  setAutoSave: (mode: 'off' | 'afterDelay' | 'onFocusChange') => void
+  flushAutoSave: () => void
 }
 
 const MobileCtx = createContext<MobileWorkspaceValue | null>(null)
@@ -167,6 +171,15 @@ export function MobileWorkspaceProvider({ children }: { children: ReactNode }) {
     resolver.current = null
   }
 
+  const [editorCfg, setEditorCfg] = useState(() => loadEditorSettings())
+  const setAutoSave = useCallback((mode: 'off' | 'afterDelay' | 'onFocusChange') => {
+    setEditorCfg(prev => {
+      const next = { ...prev, autoSave: mode }
+      saveEditorSettings(next)
+      return next
+    })
+  }, [])
+
   const ws = useWorkspace({
     t,
     flash: (msg: string) => Toast.show({ content: msg }),
@@ -175,6 +188,8 @@ export function MobileWorkspaceProvider({ children }: { children: ReactNode }) {
     prompt,
     onTreeChanged: () => setTreeTick(n => n + 1),
     onSideTab: () => {},
+    autoSave: editorCfg.autoSave,
+    autoSaveDelay: editorCfg.autoSaveDelay,
   })
 
   // 编译链与桌面同一份实现：换引擎、预热、取消、结果与 PDF Blob 生命周期
@@ -319,6 +334,7 @@ export function MobileWorkspaceProvider({ children }: { children: ReactNode }) {
       const tdoc = target.doc
       const tsaved = (target as unknown as { saved: string }).saved
       ws.setTabs(ts => (ts as MobileTab[]).map(x => x.doc === tdoc ? ({ ...x, dirty: x.doc!.getValue() !== tsaved } as MobileTab) : x))
+      ws.touchDrafts()
     }
     // 回到原文档光标处插 \cite：直接写 Doc，不依赖当前编辑器挂载的是哪个文档。
     // 「近似排版」视图下编辑器未挂载、change 事件不会触发——手动同步一次（挂载态重复调用幂等）
@@ -403,7 +419,10 @@ export function MobileWorkspaceProvider({ children }: { children: ReactNode }) {
     scale,
     setScale,
     scaleFont: SCALE_FONT[scale],
-  }), [t, lang, setLang, ws, activeTab, treeTick, compileLayer, channels, activeChannelId, chatMessages, chat, chatInject, buildContext, beforeAiApply, sendChatInject, insertCitation, settingsOpen, scale, setScale])
+    autoSave: editorCfg.autoSave as 'off' | 'afterDelay' | 'onFocusChange',
+    setAutoSave,
+    flushAutoSave: ws.flushAutoSave,
+  }), [t, lang, setLang, ws, activeTab, treeTick, compileLayer, channels, activeChannelId, chatMessages, chat, chatInject, buildContext, beforeAiApply, sendChatInject, insertCitation, settingsOpen, scale, setScale, editorCfg.autoSave, setAutoSave])
 
   return (
     // antd-mobile 自带文案（下拉刷新 / 没有更多了 / 搜索框、蒙层等 aria-label）默认是 zh-CN，

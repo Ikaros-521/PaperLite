@@ -19,6 +19,7 @@ import { noteLiveTabs } from '../liveTabs.js';
 import { samples } from '../engines/samples.js';
 import { tr, getLang, detectLang } from '../i18n.js';
 import { makeTab, restoreDraftTabs, persistDrafts, markDraftsStored, hasUnsavedWork, renameHistoryKey, mergeRemoteDrafts, takeDraftCorruptNotice, LS_DRAFTS } from './tabModel.js';
+import { flushDiskAutoSave, hasPendingDiskAutoSave, DEFAULT_AUTO_SAVE_DELAY } from './autoSave.js';
 
 /** 未落盘标签进历史键的稳定路径前缀：本地化的「(未保存)」会随界面语言漂移，
  * 直接当键用，切一次语言历史就全部查无此键 */
@@ -35,10 +36,15 @@ const UNSAVED_DIR = 'unsaved';
  *   onSideTab: (tab: string) => void,
  *   onPathsRenamed?: (from: string, to: string) => void,  // 顶层改名：让别的按路径存的设置（主文档 pin）跟上
  *   onPathsDeleted?: (path: string, isDir: boolean) => void,  // 文件树删除：同上
+ *   autoSave?: 'off' | 'afterDelay' | 'onFocusChange',
+ *   autoSaveDelay?: number,
  * }}
  */
 export function useWorkspace(ui) {
-  const { t, flash, alertBox, confirm, prompt, onTreeChanged, onSideTab, onPathsRenamed, onPathsDeleted } = ui;
+  const {
+    t, flash, alertBox, confirm, prompt, onTreeChanged, onSideTab, onPathsRenamed, onPathsDeleted,
+    autoSave = 'off', autoSaveDelay = DEFAULT_AUTO_SAVE_DELAY,
+  } = ui;
 
   const [tabs, setTabs] = useState(() => restoreDraftTabs(detectLang()));
   // 焦点落在最后恢复的那篇（最近编辑的）；不依赖模块级计数器，StrictMode 下会被调用两次
@@ -738,6 +744,76 @@ export function useWorkspace(ui) {
     return () => document.removeEventListener('visibilitychange', onHide);
   }, [persistNow]);
 
+  // ---- 磁盘文件自动保存（VS Code / Obsidian 模式：静默落盘，冲突/失败不阻塞） ----
+  const autoSaveModeRef = useRef(autoSave);
+  autoSaveModeRef.current = autoSave;
+  const autoSavePausedRef = useRef(new Map());
+  const autoSaveInFlightRef = useRef(new Set());
+
+  // 手动保存或重读磁盘清掉 saveError 后，解除该标签的自动保存暂停记录
+  useEffect(() => {
+    const alive = new Set();
+    for (const tab of tabs) {
+      alive.add(tab.id);
+      if (!tab.saveError) autoSavePausedRef.current.delete(tab.id);
+    }
+    for (const id of autoSavePausedRef.current.keys()) {
+      if (!alive.has(id)) autoSavePausedRef.current.delete(id);
+    }
+  }, [tabs]);
+
+  const flushDiskTabs = useCallback((targetIds) => {
+    return flushDiskAutoSave({
+      tabsRef,
+      setTabs,
+      fs,
+      pausedMap: autoSavePausedRef.current,
+      inFlightSet: autoSaveInFlightRef.current,
+      tr,
+      getLang,
+      targetIds,
+    });
+  }, []);
+
+  const flushAutoSave = useCallback(() => {
+    if (autoSaveModeRef.current === 'off') return;
+    flushDiskTabs();
+  }, [flushDiskTabs]);
+
+  const diskAutoSaving = tabs.some(x => x.kind !== 'draft' && x.handle && x.saving);
+
+  // 停顿后自动写入（afterDelay）：编辑活动文档、后台标签变动（draftTick）或异步写入收尾都会重查是否还有待落盘改动
+  useEffect(() => {
+    if (autoSave !== 'afterDelay') return undefined;
+    if (!hasPendingDiskAutoSave(tabsRef.current, autoSavePausedRef.current)) return undefined;
+    const delay = Number.isFinite(autoSaveDelay) && autoSaveDelay >= 300 ? autoSaveDelay : DEFAULT_AUTO_SAVE_DELAY;
+    const timer = setTimeout(() => { flushDiskTabs(); }, delay);
+    return () => clearTimeout(timer);
+  }, [autoSave, autoSaveDelay, activeValue, tabs.length, draftTick, diskAutoSaving, flushDiskTabs]);
+
+  // 切标签时立即刷上一张脏磁盘标签（afterDelay 与 onFocusChange 均生效）
+  const prevActiveIdRef = useRef(activeId);
+  useEffect(() => {
+    const prev = prevActiveIdRef.current;
+    prevActiveIdRef.current = activeId;
+    if (prev !== activeId && autoSaveModeRef.current !== 'off') {
+      flushDiskTabs([prev]);
+    }
+  }, [activeId, flushDiskTabs]);
+
+  // 切出窗口 / 切后台时立即刷所有脏磁盘标签
+  useEffect(() => {
+    if (autoSave === 'off') return undefined;
+    const onHide = () => { if (document.visibilityState === 'hidden') flushDiskTabs(); };
+    const onBlur = () => { flushDiskTabs(); };
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [autoSave, flushDiskTabs]);
+
   return {
     tabs, setTabs, tabsRef, activeId, setActiveId, activeValue, setActiveValue, activeTab,
     rootDir, setRootDir, projectId, adoptRootDir, restorePrompt, setRestorePrompt,
@@ -746,6 +822,6 @@ export function useWorkspace(ui) {
     openFolder, closeFolder, restoreFolder, openFileTab,
     newFile, makeCopy, uploadFiles, saveTabAs, saveActive, closeTab,
     addDraft, renameTab, renameTabPath, dropDeletedTabs,
-    onDocChange, activateTab, touchDrafts,
+    onDocChange, activateTab, touchDrafts, flushAutoSave,
   };
 }

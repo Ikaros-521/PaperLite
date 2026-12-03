@@ -174,6 +174,7 @@ function Screen1_SourceEditor({ tab }: { tab: MobileTab }) {
       <EditorPane
         doc={tab.doc as never}
         onChange={(doc: never, value: string) => ws.onDocChange(doc, value)}
+        onBlur={ws.flushAutoSave}
         onInit={(cm: unknown) => { ws.cmRef.current = cm }}
         spellcheck={texLike || tab.kind === 'md'}
         grammarCheck={sharedSettings.grammarCheck === true && (texLike || tab.kind === 'md')}
