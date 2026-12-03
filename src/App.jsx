@@ -1690,6 +1690,7 @@ export default function App() {
             chat={{
               ...studioChat,
               activeChannelId, setActiveChannelId,
+              setChannels,
               buildContext,
             }}
             agentCfg={agentCfg}
