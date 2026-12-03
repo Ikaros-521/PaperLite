@@ -4,11 +4,14 @@ import { testConnection, fetchModels, newChannel, baseUrlProblem, PLATFORM_PRESE
 import { resolveWindow, inputBudget, formatTokens } from '../context.js';
 import { showConfirm } from '../dialogs.js';
 import { AGENT_STEPS_MAX, AGENT_KEEP_MAX, AGENT_APPROVALS } from '../workspace/agentRuntime.js';
+import { loadStudioSettings, saveStudioSettings } from '../workspace/studioSettings.js';
+import { WEB_PROVIDERS } from '../workspace/litSearch.js';
 
-/* AI 设置弹窗：子页切换（渠道 / Agent）。
+/* AI 设置弹窗：子页切换（渠道 / Agent / 研究）。
  * 渠道子页：多渠道管理（内置平台预设 / OpenAI 兼容与 Anthropic 协议 /
  * 模型列表拉取 + 搜索下拉 / 测试连接 / 上下文窗口（默认按模型自动推断））。
- * Agent 子页：步数上限等行为参数，对所有渠道生效。 */
+ * Agent 子页：步数上限等行为参数，对所有渠道生效。
+ * 研究子页：研究工作台的网页搜索供应商与 key（可选，未配置则 agent 只有学术检索）。 */
 
 // 数值输入：编辑期持原始串、失焦/回车才钳制提交。受控输入若逐键 norm/clamp，
 // 键 "0." 会被 Number("0.")===0 拉回 "0"（小数点丢失），键 "0.7" 的 7 会被
@@ -100,7 +103,8 @@ function ModelInput({ value, onChange, channel, suggestions, placeholder }) {
 export default function SettingsDialog({ open, onClose, channels, setChannels, activeChannelId, setActiveChannelId, agentCfg, setAgentCfg }) {
   const t = useT();
   const lang = useLang();
-  const [tab, setTab] = useState('channels'); // 'channels' 渠道管理 | 'agent' Agent 行为
+  const [tab, setTab] = useState('channels'); // 'channels' 渠道管理 | 'agent' Agent 行为 | 'studio' 研究工作台
+  const [studioCfg, setStudioCfg] = useState(() => loadStudioSettings());
   const [editId, setEditId] = useState(null);
   const [testing, setTesting] = useState(null); // {id, result}；多渠道并发测试时后点的赢
   const [reveal, setReveal] = useState({});     // 各渠道 API Key 是否明文显示
@@ -173,6 +177,9 @@ export default function SettingsDialog({ open, onClose, channels, setChannels, a
             <button type="button" role="tab" aria-selected={tab === 'agent'}
               className={'set-tab' + (tab === 'agent' ? ' on' : '')}
               onClick={() => setTab('agent')}>{t('set.tabAgent')}</button>
+            <button type="button" role="tab" aria-selected={tab === 'studio'}
+              className={'set-tab' + (tab === 'studio' ? ' on' : '')}
+              onClick={() => setTab('studio')}>{t('set.tabStudio')}</button>
           </div>
 
           {tab === 'channels' && (<>
@@ -296,8 +303,7 @@ export default function SettingsDialog({ open, onClose, channels, setChannels, a
           <p className="hint">{t('set.tip')}</p>
           </>)}
 
-          {tab === 'agent' && agentCfg && (
-            <div className="ch-edit set-agent">
+          {tab === 'agent' && agentCfg && (            <div className="ch-edit set-agent">
               <p className="hint">{t('set.agentIntro')}</p>
               <label>
                 {t('set.agentApproval')}
@@ -335,6 +341,35 @@ export default function SettingsDialog({ open, onClose, channels, setChannels, a
                 {t('set.agentPersist')}
               </label>
               <span className="hint block">{t('set.agentPersistHint')}</span>
+            </div>
+          )}
+
+          {tab === 'studio' && (
+            <div className="ch-edit set-agent">
+              <p className="hint">{t('set.studioIntro')}</p>
+              <label>
+                {t('set.studioWsProvider')}
+                <select value={studioCfg.webSearch.provider}
+                  onChange={e => { const next = { ...studioCfg, webSearch: { ...studioCfg.webSearch, provider: e.target.value } }; setStudioCfg(next); saveStudioSettings(next); }}>
+                  {WEB_PROVIDERS.map(p => <option key={p} value={p}>{p}</option>)}
+                </select>
+                <span className="hint">{t('set.studioWsProviderHint')}</span>
+              </label>
+              <label>
+                {t('set.studioWsKey')}
+                <input type="password" value={studioCfg.webSearch.apiKey} autoComplete="off"
+                  onChange={e => { const next = { ...studioCfg, webSearch: { ...studioCfg.webSearch, apiKey: e.target.value } }; setStudioCfg(next); saveStudioSettings(next); }} />
+                <span className="hint">{t('set.studioWsKeyHint')}</span>
+              </label>
+              {studioCfg.webSearch.provider === 'custom' && (
+                <label>
+                  {t('set.studioWsEndpoint')}
+                  <input value={studioCfg.webSearch.endpoint}
+                    onChange={e => { const next = { ...studioCfg, webSearch: { ...studioCfg.webSearch, endpoint: e.target.value } }; setStudioCfg(next); saveStudioSettings(next); }} />
+                  <span className="hint">{t('set.studioWsEndpointHint')}</span>
+                </label>
+              )}
+              <p className="hint block">{t('set.studioNote')}</p>
             </div>
           )}
         </div>

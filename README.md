@@ -77,7 +77,7 @@ node server.mjs    # 推荐：静态托管 + TeX 编译 API + LLM Mock → http:
 
 ## AI（多渠道 LLM）
 
-「🤖 AI 设置」弹窗分「**渠道**」「**Agent**」两个子页，切换着改不同配置。渠道页支持 **OpenAI 兼容** 与 **Anthropic (Claude)** 两种主流协议，可添加多个渠道，每渠道独立配置：
+「🤖 AI 设置」弹窗分「**渠道**」「**Agent**」「**研究**」三个子页，切换着改不同配置（研究子页配置研究工作台的联网检索，见下节）。渠道页支持 **OpenAI 兼容** 与 **Anthropic (Claude)** 两种主流协议，可添加多个渠道，每渠道独立配置：
 
 - **平台预设**：内置 OpenAI / Anthropic / DeepSeek / 智谱 GLM（含 Coding Plan）/ MiniMax Coding Plan / 通义千问 / Kimi / 硅基流动 / OpenRouter / Ollama / LM Studio 等，选中即自动配好协议与 Base URL（也可手动自定义）
 - **协议**：OpenAI 兼容（`/chat/completions`）或 Anthropic（`/v1/messages`，`x-api-key` + `anthropic-version`，浏览器直连自动声明）
@@ -98,6 +98,20 @@ Agent 子页（行为参数，对所有渠道生效，随浏览器保存）：
 - **💬 AI 助手**：对话面板流式输出，模型回复按 **Markdown 渲染**（标题 / 有序与嵌套列表 / 表格 / 引用 / 链接新窗口打开，`$..$` 与 `$$..$$` 走 KaTeX，工具参数只占一行、悬浮看完整内容；用户气泡保持原样纯文本，避免把提问里的 `_`、`$` 当成 Markdown 语法）；上下文范围可选 **选区 / 光标段落 / 全文 / 检索增强**（调用检索模型对文档分块嵌入取 top-k，不可用时回退全文截断）；回复中的代码块支持 **复制 / 替换选区 / 插入光标 / 替换全文**（后两项只给 LaTeX 代码块，语言标在右下角）
 - **✂️ 划词快捷条**：在编辑器选中一段文字后，行号列内弹出竖排图标小浮条（💬 对话 / ✨ 润色 / 🌐 翻译，悬停显示功能名，整体落在行号列内不遮挡正文）——**AI 对话**预填提示词并把上下文锁定为选区；**润色**、**翻译**（中↔英自动判向：中文译为可直接用于论文的学术英文，英文译为中文）点击即自动发送，且选中文本直接嵌入用户消息（不依赖上下文范围间接携带，任何模型都能明确看到待处理内容）
 - **🤖 Agent 模式**：对话面板配置行的「🤖 Agent」开关。开启后 AI 不再只吃固定上下文，而是通过工具调用循环自主操作整个项目：**列出/读取项目文件**（优先读编辑中的实时内容）、**项目内全文搜索**、**查看诊断**、**读选区**、**精确替换文档片段**（`old_text` 必须全文唯一，多处匹配会被拒绝并要求附上下文）、**光标处插入**、**新建文件**（已连文件夹时写盘，否则建为浏览器草稿）、**打开文件**。**上下文按渐进式披露装配**（同 Claude Code skills 的加载思路）：每轮请求只附带元数据级的「项目地图」（文件路径、行数、大纲条目、选区长度、诊断条数），正文 / 选区内容 / 诊断明细全部由模型按需用工具读取；工具结果超长自动截断，且只有最近 N 条保持全文（默认 5，AI 设置 → Agent 子页可调）、更早的自动衰减为一行占位（模型需要时可重新调用），避免多步循环背着大块旧结果走。系统提示同时要求「按需最小化读取：先定位再读，与问题无关的内容不主动读取」。每次工具调用与结果都以卡片形式显示在对话流中（界面始终显示完整结果），达到步数上限自动收口为总结回答；所有文档修改前自动存版本快照，Ctrl+Z 可撤销。工具协议为纯文本 ```tool 代码块（JSON），不依赖各网关参差不齐的 tools API，任意 OpenAI 兼容 / Anthropic 渠道可用
+
+### 研究工作台（聊想法 → 做实验 → 写论文）
+
+顶栏右侧的常驻切换器「**✎ 写作 ⇄ ✦ 研究**」互相切换（AI 菜单同款入口）。研究侧没有禁用态：未打开项目文件夹时点击会先调起选目录，选完自动进入；首次打开的欢迎页也有「研究工作台」入口卡。三种模式是同一条研究线上的三种视角，共享项目级研究对话与知识库；产物全部是项目里的真实文件（`literature/` 导入文献、`research/` 研究产物、`draft/` 初稿），换机器不丢。
+
+- **💡 聊想法**：苏格拉底式陪练，「别人做过什么」用工具核对后作答，事实句带 `[来源: 文档 · 定位符]` / `[文献: key]`；收敛出一句话缺口、三个可证伪研究问题与证据模式建议，经同意写入 `research/idea.md`
+- **🧪 做实验**：从方向出实验设计（假设→变量控制→指标→流程→基线消融→数据资源→风险），agent 用文献检索查同领域惯例并注明出处，写 `research/experiment-plan.md` + 生成 `experiment-log.md` 表头；**数字诚实**：没跑出来的数一律写「预期/待定」
+- **📝 写论文**：六步向导（选题→证据模式→版式→材料→写作规格）→ 选题代理（真实 LLM 一轮）→ **六阶段流水线**（提纲→文献→图表→写作→打磨→编译，每阶段一次 Agent 运行、交付物落盘才算完成；提纲后有检查点默认停下让你改 `research/outline.md`）→ **初稿工作台**（提纲/共写/实验/评审/批注五页签）
+
+**知识库**：右栏面板把 PDF / `.bib` / `.md` / `.txt` / `.tex` 拖入或点选导入（复制进项目 `literature/`，也可「挂载」外部文献文件夹跨论文复用，只读权限）；PDF 走 pdf.js 抽文本（≤300 页，扫描件如实标注无文字层），`.bib` 按条目切块。检索是**本地 BM25 词法检索**（中英混合分词，中文一元+二元词），不需要嵌入模型、不把文献内容发给渠道；分块缓存 IndexedDB（`paperlite-kb`），增量同步、与磁盘对账（删文件即删索引）。
+
+**Agent 工具**（工作台语境，编辑器 Agent 工具的子集 + 扩展）：`kb_list / kb_search / kb_read`（知识库，元数据先行、正文按需读）、`lit_search`（OpenAlex / arXiv / Semantic Scholar / Crossref，返回可直接入库的 BibTeX）、`web_search`（可选：AI 设置 → 研究里自备 Tavily / Serper / Brave key 或自定义 Tavily 兼容端点，未配置时工具不出现在模型清单里）、`compile_draft`（内置 XeLaTeX 真编译，返回分类错误）、`save_draft_file`（整体写 `research/` 或 `draft/` 下的文件——工作台里没有光标语义，`edit_file`/`insert_text` 一律被指路到它；写入白名单之外的路径直接拒绝）。
+
+**质量门禁**（每次落盘后重算，只报告不偷偷修）：结构（规格章节 ↔ 草稿）、孤儿引用（`\cite` 键 ↔ `references.bib`）、**无依据数字**（正文小数 ↔ 实验记录逐字全等，`\pending{...}` 标记豁免）；每条给最小修法按钮（生成该节/补录文献/加入记录等）。**评审轮次**与 **7 行批注**（学科/标签/代码/判定/原句/合同/改写）各是一轮额外 LLM 请求，落盘 `research/review.md`、`research/annotations.md`。初稿导言区自带 `\paperfig{id}{图注}` 占位宏（往 `draft/figures/` 放同名图即自动替换）与 `\pending` 高亮宏。
 
 离线体验：`node server.mjs` 内置 Mock（OpenAI 兼容 `/v1/chat/completions` 流式 + `/v1/embeddings`，Anthropic 协议 `/v1/messages` 流式含 thinking），设置里「添加渠道」默认预填。
 
@@ -179,6 +193,19 @@ paperlite/
 │   ├── completion.js     # LaTeX 命令/环境/文件名补全：匹配器与候选表（纯函数）
 │   ├── citation.js       # 文献检索：Crossref/OpenAlex/DBLP 归一化 + BibTeX 生成（纯函数）
 │   ├── citationSearch.js # 文献检索网络层：桌面/移动共用的 fetch+解析单入口（纯逻辑）
+│   ├── workspace/        # 工作区纯逻辑（Agent 循环/工具注册表/会话存储 + 研究工作台）
+│   │   ├── kbIndex.js      # 知识库 BM25 检索：中英分词 + 标题加权 + 分数归一化（纯函数）
+│   │   ├── kbExtract.js    # PDF 片段→行→块 / md·tex·bib 切块，定位符在抽取期定死（纯函数）
+│   │   ├── kbPdf.js        # pdf.js 编排：逐页 getTextContent（浏览器侧薄层）
+│   │   ├── kbStore.js      # paperlite-kb 索引库：增量同步/对账/检索（IndexedDB）
+│   │   ├── bibParse.js     # 容错 BibTeX 解析（嵌套花括号/引号/# 拼接/宏）
+│   │   ├── litSearch.js    # 学术检索（arXiv/OpenAlex/S2/Crossref）+ 可选网页搜索网络层
+│   │   ├── paperGates.js   # 三类质量门禁 + 版式导言区（\paperfig/\pending 宏）（纯函数）
+│   │   ├── studioStore.js  # research/studio.json 清单与批注/评审解析（纯函数）
+│   │   ├── studioPipeline.js # 六阶段流水线编排：每阶段一轮 runAgentLoop + 交付物判定
+│   │   ├── studioTools.js  # 工作台工具执行器：kb/lit/web/compile/save_draft_file + fs 只读转发
+│   │   ├── useStudio.js    # 工作台总装 hook（知识库/挂载/门禁/流水线状态）
+│   ├── components/studio/  # 研究工作台 UI（StudioView/Home/Chat/Wizard/Theater/Workbench/KnowledgePanel）
 │   ├── grammar.js        # LanguageTool 语法检查：分块/偏移映射（纯函数，复用拼写遮罩）
 │   ├── aiProofread.js    # AI 用词检测：提示词构造 + quote 回定位/幻觉丢弃（纯函数，复用 LT 分块）
 │   ├── searchIndex.js    # 项目内搜索：文件清单装配 + grep 限量（纯函数，复用 findModel）
@@ -227,7 +254,7 @@ npm run electron:build
 
 项目内置 GitHub Actions 工作流（[`.github/workflows/deploy-pages.yml`](.github/workflows/deploy-pages.yml)），**推送到 `main` 分支即自动构建并发布到 GitHub Pages**（也可在 Actions 页面手动触发 Run workflow）。
 
-流水线步骤：安装依赖 → `npm test`（23 个测试文件、1950+ 断言）→ `npm run test:xelatex`（真实引擎编译回归）→ `vite build` → 部署 `dist/` 到 Pages。
+流水线步骤：安装依赖 → `npm test`（49 个测试脚本、约 3000 条断言）→ `npm run test:xelatex`（真实引擎编译回归）→ `vite build` → 部署 `dist/` 到 Pages。
 
 首次启用只需在仓库设置一次：
 
@@ -274,6 +301,7 @@ Pages 是纯静态托管，`fetch('/api/health')` 会 404，应用据此把引�
 - 文献检索与语法检查是**联网**功能：请求由浏览器直连 Crossref / OpenAlex / DBLP / languagetool.org 公共接口，无服务器中转，也因此受各家限流约束（失败会提示、不影响本地功能）；**AI 用词检测**同样联网但走用户自配的 LLM 渠道（见「AI（多渠道 LLM）」），公共接口查不出的搭配/用词问题由它补查，消耗该渠道 token
 - 多文件项目编译时，日志行号以主文档为口径：错误发生在子文件里时，行号跳转以打开的主文档标签为准
 - PDF⇄源码跳转是**文本匹配近似定位**而非真 synctex：内置引擎的 XeTeX/dvipdfmx wasm（SwiftLaTeX 构建）不含 synctex，命名目标/链接输出也被裁掉（实测 hyperref 的 `pdf:dest`/GoTo special 都不落盘），文本匹配是纯前端可达的替代；命中不了时只提示不跳转
+- 研究工作台：知识库检索是**词法 BM25**（不做语义/向量检索，未把文献内容发给渠道——语义检索需另配嵌入模型，未实现）；扫描版 PDF 无文字层时只建占位、如实标注；网页搜索供应商浏览器直连受各家 CORS 限制（失败换一家或用自定义 Tavily 兼容代理端点）；工作台仅桌面端，移动端 `#/m` 不含
 - `align` 环境整块编号（不逐行编号）；流程图标签中的数学以 Unicode 近似显示
 - PDF 页码由浏览器打印对话框的页眉页脚设置控制
 

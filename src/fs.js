@@ -231,3 +231,22 @@ export async function loadRootHandle() {
 export async function clearRootHandle() {
   try { await tx('readwrite', s => s.delete('root')); } catch (e) { /* ignore */ }
 }
+
+/* ---- 研究工作台：知识库挂载文件夹（handles 库复用，键区分） ---- */
+
+/** 挂载只要读权限：文献夹是素材不是工程，误写 literature 之外的东西没有意义 */
+export async function pickKbDirectory() {
+  if (!supported()) return null;
+  try { return await window.showDirectoryPicker({ mode: 'read' }); } catch (e) { return null; }
+}
+
+export async function saveKbMounts(mounts) {
+  try { await tx('readwrite', s => s.put(mounts, 'kb-mounts')); } catch (e) { /* 存不下本会话仍可用 */ }
+}
+
+export async function loadKbMounts() {
+  try {
+    const v = await tx('readonly', s => s.get('kb-mounts'));
+    return Array.isArray(v) ? v.filter(m => m && m.handle) : [];
+  } catch (e) { return []; }
+}

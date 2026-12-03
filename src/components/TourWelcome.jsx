@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from 'react';
 import { useT } from '../useI18n.js';
 
-export default function TourWelcome({ onStart, onClose, onNewDraft, onOpenFolder, folderSupported }) {
+export default function TourWelcome({ onStart, onClose, onNewDraft, onOpenFolder, onOpenStudio, folderSupported }) {
   const t = useT();
   const ref = useRef(null);
   const close = () => onClose(true);
@@ -19,12 +19,15 @@ export default function TourWelcome({ onStart, onClose, onNewDraft, onOpenFolder
         <p id="welcome-description" className="tw-slogan">{t('welcome.description')}</p></div>
       <button className="btn sm tw-close" aria-label={t('file.close')} onClick={close}>✕</button>
     </div>
-    <div className="tw-choices">
+    <div className="tw-choices three">
       <button className="tw-choice" onClick={onNewDraft}>
         <strong>{t('welcome.blank')}</strong><span>{t('welcome.blankNote')}</span>
       </button>
       <button className="tw-choice" disabled={!folderSupported} onClick={onOpenFolder}>
         <strong>{t('welcome.folder')}</strong><span>{t(folderSupported ? 'welcome.folderNote' : 'welcome.folderUnsupported')}</span>
+      </button>
+      <button className="tw-choice" disabled={!folderSupported} onClick={onOpenStudio}>
+        <strong>✦ {t('rs.welcome.studio')}</strong><span>{t('rs.welcome.studioSub')}</span>
       </button>
     </div>
     <p className="tw-note">{t('welcome.localNote')}</p>

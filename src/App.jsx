@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import CodeMirror from 'codemirror';
 import FileDialog from './components/FileDialog.jsx';
 import DialogHost from './components/MessageDialog.jsx';
@@ -36,6 +36,10 @@ import CiteDialog from './components/CiteDialog.jsx';
 import GlobalSearchPanel from './components/GlobalSearchPanel.jsx';
 import { collectSearchFiles, searchInFiles } from './searchIndex.js';
 import { loadSnippets, saveSnippets } from './snippets.js';
+import { useStudio } from './workspace/useStudio.js';
+
+// 研究工作台是独立 chunk（含知识库/流水线，体积可观），懒加载不拖累首屏
+const StudioView = lazy(() => import('./components/studio/StudioView.jsx'));
 
 import { samples } from './engines/samples.js';
 import { downloadFile, exportTex as exportTexFile, exportPDF } from './exporter.js';
@@ -173,6 +177,9 @@ export default function App() {
   const [panelOpen, setPanelOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [chatInject, setChatInject] = useState(null); // {text, n} 预填对话输入框（诊断点一键修复）
+  // 研究工作台：入口在 Toolbar（需要项目文件夹）；注入走独立的一份（与编辑器聊天互不打断）
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [studioInject, setStudioInject] = useState(null);
   const [selection, setSelection] = useState({ did: 0, sel: null });
   const [cmReady, setCmReady] = useState(0);
 
@@ -558,8 +565,13 @@ export default function App() {
   const chat = useChatSessions({ projectKey: chatKey, persist: agentCfg.persist !== false });
   const chatMessages = chat.messages;
   const setChatMessages = chat.setMessages;
+  // 工作台的研究对话是独立的会话空间（studio: 前缀），与编辑器聊天互不串
+  const studioKey = rootDir ? ('studio:' + (projectId || 'draft')) : 'studio-draft';
+  const studioChat = useChatSessions({ projectKey: studioKey, persist: agentCfg.persist !== false });
   // 沉浸模式：涂在 <body> 上让 CSS 隐藏全部外壳；片段变更即落盘（失败静默，编辑仍在内存）
   useEffect(() => { document.body.classList.toggle('pl-zen', zen); }, [zen]);
+  // 工作台同样用 body class 隐藏主布局（#layout 不能卸载：CodeMirror 实例在里面）
+  useEffect(() => { document.body.classList.toggle('pl-studio', studioOpen); }, [studioOpen]);
   useEffect(() => { saveSnippets(snippets); }, [snippets]);
   useEffect(() => {
     if (channels.length && !channels.some(c => c.id === activeChannelId)) setActiveChannelId(channels[0].id);
@@ -1327,6 +1339,49 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [createFileForAgent, openByPathForAgent, restoreAgentSnapshot, chatKey]);
 
+  // ---- 研究工作台装配：工作区基础设施 + agentEnv 底座交给 useStudio ----
+  const channelRef = useRef(null);
+  channelRef.current = channels.filter(c => c.id === activeChannelId)[0] || channels[0] || null;
+  const studio = useStudio({
+    rootDir, projectId, tabsRef, setTabs, tabPath: tabPathRef.current, setTreeKey, snapshotTab,
+    agentEnv, agentCfgRef, onChatBusy, folderIndexRef, channelRef,
+  });
+  const openStudio = useCallback(async () => {
+    setChatOpen(false); setPanelOpen(false);
+    let root = rootDirRef.current;
+    // 没开文件夹就调起选择器，选完自动进工作台——「灰按钮」是死胡同，
+    // 入口应该把用户送到能用的地方，而不是停在原地等他自己想明白
+    if (!root) {
+      try { root = await openFolderGuarded(); } catch (e) { root = null; }
+      if (!root) return;   // 用户取消选目录或浏览器不支持
+    }
+    setStudioOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openFolderGuarded]);
+  const closeStudio = useCallback(() => setStudioOpen(false), []);
+  // 从工作台打开项目内文件（产物都是真实文件，点一下回到编辑器看全文）
+  const openStudioPath = useCallback(async (path) => {
+    const root = rootDirRef.current;
+    if (!root) return;
+    const parts = String(path).split('/').filter(Boolean);
+    if (!parts.length) return;
+    try {
+      let dir = root;
+      for (let i = 0; i < parts.length - 1; i++) dir = await dir.getDirectoryHandle(parts[i]);
+      const fh = await dir.getFileHandle(parts[parts.length - 1]);
+      await openFileTab(fh, parts.join('/'), root);
+    } catch (e) { /* 文件还没生成（如 sections/），静默返回 */ }
+  }, [openFileTab]);
+  // 左栏的研究产物清单（元数据：路径 + 行数），folderIndex 重扫后自动刷新
+  const researchFiles = useMemo(() => {
+    const fi = folderIndex || {};
+    return [...(fi.texFiles || []), ...(fi.bibFiles || []), ...(fi.textFiles || [])]
+      .filter(f => f && (String(f.path).startsWith('research/') || String(f.path).startsWith('draft/')))
+      .map(f => ({ path: f.path, lines: typeof f.source === 'string' ? f.source.split('\n').length : 0 }))
+      .sort((a, b) => a.path.localeCompare(b.path))
+      .slice(0, 40);
+  }, [folderIndex]);
+
   // ---- 导出 ----
   const exportPdfPrint = () => {
     const paper = document.getElementById('paper');
@@ -1426,6 +1481,7 @@ export default function App() {
         onAiFix={() => startFix(visibleIssues)}
         syncScroll={syncScroll} setSyncScroll={setSyncScroll}
         zen={zen} setZen={setZen}
+        studioOpen={studioOpen} onOpenStudio={openStudio} onCloseStudio={closeStudio}
         typewriter={editorSettings.typewriter === true}
         setTypewriter={v => setEditorSettings(s => ({ ...s, typewriter: !!v }))}
         snippets={snippets}
@@ -1620,6 +1676,33 @@ export default function App() {
           )
         )}
       </main>
+
+      {studioOpen && (
+        <Suspense fallback={null}>
+          <StudioView
+            studio={studio}
+            channels={channels}
+            activeChannelId={activeChannelId}
+            activeChannel={channelRef.current}
+            folderIndex={folderIndex}
+            researchFiles={researchFiles}
+            onClose={() => setStudioOpen(false)}
+            chat={{
+              ...studioChat,
+              activeChannelId, setActiveChannelId,
+              buildContext,
+            }}
+            agentCfg={agentCfg}
+            onAgentApproval={lv => setAgentCfg(s => ({ ...s, approval: lv }))}
+            onOpenSettings={() => setSettingsOpen(true)}
+            onStudioChatBusy={onChatBusy}
+            chatInject={studioInject}
+            setChatInject={setStudioInject}
+            openStudioPath={openStudioPath}
+            scopeKey={studioKey}
+          />
+        </Suspense>
+      )}
 
       <footer id="statusbar">
         <span className="st-path">{activeTab ? (activeTab.kind === 'draft' ? t('app.draftPath') : (activeTab.path || activeTab.name)) : ''}</span>
@@ -1827,6 +1910,7 @@ export default function App() {
             dismissWelcome(true); setTourStage(null); setViewMode(compact ? 'edit' : 'split');
           }}
           onOpenFolder={() => { if (!canSwitchProject()) return; dismissWelcome(true); setTourStage(null); openFolder(); }}
+          onOpenStudio={() => { dismissWelcome(true); setTourStage(null); openStudio(); }}
           onClose={noAuto => { dismissWelcome(noAuto); setTourStage(null); }}
         />
       )}

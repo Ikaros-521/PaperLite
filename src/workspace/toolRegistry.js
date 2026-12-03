@@ -115,12 +115,68 @@ export const TOOL_DEFS = [
       note: S({ max: 400 }),
     },
   },
+  /* ---- 研究工作台（domain='studio'）：执行器在 studioTools，编辑器 agent 不宣告 ---- */
+  {
+    name: 'kb_list', domain: 'studio', readOnly: true, mutates: false,
+    descKey: 'rs.tKbList', args: {},
+  },
+  {
+    name: 'kb_search', domain: 'studio', readOnly: true, mutates: false,
+    descKey: 'rs.tKbSearch',
+    args: {
+      query: S({ required: true, max: QUERY_MAX }),
+      k: N({ min: 1, max: 12, alias: ['top_k', 'topK'] }),
+    },
+  },
+  {
+    name: 'kb_read', domain: 'studio', readOnly: true, mutates: false,
+    descKey: 'rs.tKbRead',
+    args: {
+      doc: S({ required: true, max: PATH_MAX }),
+      chunk: N({ min: 0, max: 100000 }),
+      around: B({ alias: ['withContext', 'neighbors'] }),
+    },
+  },
+  {
+    name: 'lit_search', domain: 'studio', readOnly: true, mutates: false,
+    descKey: 'rs.tLitSearch',
+    args: {
+      query: S({ required: true, max: QUERY_MAX }),
+      source: S({ max: 20 }),
+      limit: N({ min: 1, max: 12 }),
+    },
+  },
+  {
+    name: 'web_search', domain: 'studio', readOnly: true, mutates: false,
+    descKey: 'rs.tWebSearch',
+    args: {
+      query: S({ required: true, max: QUERY_MAX }),
+      limit: N({ min: 1, max: 10 }),
+    },
+  },
+  {
+    name: 'compile_draft', domain: 'studio', readOnly: true, mutates: false,
+    descKey: 'rs.tCompileDraft', args: {},
+  },
+  {
+    name: 'save_draft_file', domain: 'studio', readOnly: false, mutates: true,
+    descKey: 'rs.tSaveDraftFile',
+    args: {
+      path: S({ required: true, max: PATH_MAX }),
+      content: S({ required: true, max: CONTENT_MAX }),
+    },
+  },
 ];
 
 const DEFS = new Map(TOOL_DEFS.map(d => [d.name, d]));
 export function toolDef(name) { return DEFS.get(String(name)) || null; }
 export const MUTATING_TOOLS = new Set(TOOL_DEFS.filter(d => d.mutates).map(d => d.name));
 export const TASK_TOOLS = new Set(TOOL_DEFS.filter(d => d.domain === 'task').map(d => d.name));
+export const STUDIO_TOOLS = new Set(TOOL_DEFS.filter(d => d.domain === 'studio').map(d => d.name));
+
+// studio 档不宣告的 fs 工具：编辑器耦合的（选区/诊断/光标插入）与被
+// save_draft_file 白名单替代的写工具——宣告了也只会换来一轮「拒绝」的浪费
+const STUDIO_FS_EXCLUDE = new Set(['read_selection', 'get_diagnostics', 'insert_text', 'edit_file', 'create_file', 'open_file']);
 
 /* ---- 参数校验 ---- */
 
@@ -208,6 +264,10 @@ const ADVICE = {
   bad_type: 'agent.degResendCall',
   arg_too_long: 'agent.degShorten',
   bad_args: 'agent.degResendCall',
+  outside_whitelist: 'rs.degOutsideWhitelist',
+  not_configured: 'rs.degNotConfigured',
+  kb_doc_not_found: 'rs.degKbReadMiss',
+  compile_failed: 'rs.degCompileFail',
 };
 export function adviceFor(code) {
   const key = ADVICE[code];
@@ -300,12 +360,23 @@ function argSignature(def) {
   }).join(', ') + '}';
 }
 
-/** 只列本轮真的可用的工具：任务类动作要开着计划才告诉模型，否则等于白送一轮幻觉 */
+/**
+ * 只列本轮真的可用的工具：
+ * - 默认（编辑器 agent）：fs 工具；任务类动作要开着计划才宣告，否则白送一轮幻觉。
+ * - profile:'studio'（研究工作台）：fs 的只读非编辑器耦合子集 + 全部 studio 工具；
+ *   web_search 没配置时不宣告（没有 key 的工具只会换来一轮必然失败）。
+ */
 export function toolsSchema(opts = {}) {
   const L = getLang();
   const withTask = opts.withTaskTools === true;
+  const studio = opts.profile === 'studio';
   return TOOL_DEFS
-    .filter(d => withTask || d.domain === 'fs')
+    .filter(d => {
+      if (d.domain === 'task') return withTask;
+      if (!studio) return d.domain === 'fs';
+      if (d.domain === 'studio') return d.name !== 'web_search' || opts.withWebSearch === true;
+      return d.domain === 'fs' && !STUDIO_FS_EXCLUDE.has(d.name);
+    })
     .map(d => '- ' + d.name + argSignature(d) + '：' + tr(L, d.descKey))
     .join('\n');
 }

@@ -43,7 +43,12 @@ consumers.forEach(f => {
   const s = readFileSync(f, 'utf8');
   assert.ok(/getDocument\(pdfOptions\(/.test(s), f + ' 的 getDocument 必须包 pdfOptions');
 });
-const all = [readFileSync('src/App.jsx', 'utf8'), ...readdirSync('src/components').map(f => readFileSync('src/components/' + f, 'utf8'))]
+// 组件目录可能含子目录（studio/ 等），递归收 .jsx/.js；目录本身不能 readFileSync
+const listJs = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap(e => {
+  const p = dir + '/' + e.name;
+  return e.isDirectory() ? listJs(p) : /\.(jsx|js)$/.test(e.name) ? [p] : [];
+});
+const all = [readFileSync('src/App.jsx', 'utf8'), ...listJs('src/components').map(f => readFileSync(f, 'utf8'))]
   .filter(s => /getDocument\(/.test(s));
 assert.equal(all.length, consumers.length, '出现没包 pdfOptions 的 getDocument 调用点，需要一并纳入本钉子');
 

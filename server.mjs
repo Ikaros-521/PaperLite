@@ -579,7 +579,46 @@ function reqTokens(body) {
   return estTok(JSON.stringify(body.messages || '')) + estTok(body.system || '') + estTok(body.model || '');
 }
 
+// 研究工作台流水线的脚本化回复：识别阶段提示词，回 save_draft_file 工具块
+// （内容按交付物判定口径构造，能通过 paperGates.checkDeliverable），供离线端到端演示。
+// 第二轮（工具回执里出现 WROTE/saved）收口成最终回答。
+function mockStudioReply(q) {
+  const toolBlock = (path, content) => '```tool\n' + JSON.stringify({ tool: 'save_draft_file', args: { path, content } }) + '\n```';
+  const NL = '\n';
+  const blocks = {
+    产出研究提纲: ['research/outline.md', '# Mock 研究标题' + NL + NL + '- 一句话缺口：现有方法在成本与精度之间没有联合度量（Mock）。' + NL + '- 引言：背景与动机。' + NL + '- 方法：两阶段流程。' + NL + '- 实验：数据与协议。' + NL + '- 结果与讨论：预期结论（待定）。' + NL + '- 摘要骨架：缺口→方法→评估→结果。'],
+    安放文献: ['draft/references.bib', '@article{mock2020study,' + NL + '  title = {A Mock Reference for the Studio Demo},' + NL + '  author = {Mock, Alice and Sample, Bob},' + NL + '  journal = {Journal of Mock Science},' + NL + '  year = {2020}' + NL + '}'],
+    规划图表: ['research/figures.md', '## fig:overview' + NL + '- 类型：architecture' + NL + '- 图注：流程总览（Mock）。' + NL + '- 数据来源：待定'],
+    逐节起草: ['draft/main.tex', [
+      '\\documentclass[11pt]{article}',
+      '\\usepackage{graphicx,booktabs,amsmath,hyperref,xcolor}',
+      '\\newcommand{\\paperfig}[2]{\\fbox{\\parbox{0.85\\linewidth}{\\centering [figure: #1] \\\\ \\small #2}}}',
+      '\\newcommand{\\pending}[1]{\\textcolor{red!70!black}{\\small [PENDING #1]}}',
+      '\\title{Mock 研究标题}',
+      '\\begin{document}',
+      '\\maketitle',
+      '\\section{引言}',
+      '引言正文（Mock）。\\paperfig{fig:overview}{流程总览。}',
+      '\\end{document}',
+    ].join(NL)],
+    三遍打磨: ['research/annotations.md', '学科：实验方法' + NL + '标签：性能' + NL + '代码：—' + NL + '判定：无依据' + NL + '原句：准确率 94.2。' + NL + '合同：实验记录里要有 94.2 的行。' + NL + '改写：改为待定或补记录。'],
+    编译并修复: ['research/compile-report.md', '- mock：无错误，编译通过'],
+  };
+  for (const [mark, [path, content]] of Object.entries(blocks)) {
+    if (q.includes(mark)) {
+      const calls = [toolBlock(path, content)];
+      if (mark === '编译并修复') calls.push('```tool\n' + JSON.stringify({ tool: 'compile_draft', args: {} }) + '\n```');
+      return calls.join('\n\n');
+    }
+  }
+  return null;
+}
+
 function mockReply(q) {
+  // 工作台流水线：阶段提示词 → 脚本化工具块；工具回执轮 → 收口
+  const studio = mockStudioReply(q);
+  if (studio) return studio;
+  if (/WROTE|saved research\/|saved draft\//.test(q)) return '阶段完成。';
   if (/压缩成要点摘要|Compact the following conversation/i.test(q)) {
     return '- 目标：润色引言与相关工作，统一术语 BiLSTM-Att。\n' +
       '- 已确认：保留三线表与流程图，长公式改用 align 环境。\n' +

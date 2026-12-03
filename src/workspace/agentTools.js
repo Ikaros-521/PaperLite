@@ -28,8 +28,9 @@ function clampResult(text) {
 
 // sig 取截断前的原文：两次读取都超出上限时，截断后的前缀可能一模一样，
 // 拿成品算签名会把「尾部其实变了」判成相同内容。
-function ok(result) { const s = String(result == null ? '' : result); return { ok: true, result: clampResult(s), sig: contentSig(s) }; }
-function fail(msg, code) { return { ok: false, result: String(msg), code: code || '' }; }
+// studioTools 复用同一种结果形状（成功带截断与签名，失败带错误码），从这里导出
+export function ok(result) { const s = String(result == null ? '' : result); return { ok: true, result: clampResult(s), sig: contentSig(s) }; }
+export function fail(msg, code) { return { ok: false, result: String(msg), code: code || '' }; }
 
 // 嵌套量词的粗判：组内已带量词、组外面又跟量词（(a+)+ / (a*)* 这类爆炸串）。
 // 再加上「组内交替 + 组外量词」（(a|aa)+ 型）：只靠嵌套判据漏得最多，因为它的组里

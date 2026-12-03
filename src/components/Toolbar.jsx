@@ -94,7 +94,8 @@ export default function Toolbar({
   syncScroll, setSyncScroll, zoom, onZoom,
   zen, setZen, typewriter, setTypewriter, snippets, onInsertSnippet, onManageSnippets,
   onHelp, lang, setLang,
-  theme, setTheme, compact, sidebarOpen, onToggleSidebar, texDocument
+  theme, setTheme, compact, sidebarOpen, onToggleSidebar, texDocument,
+  studioOpen, onOpenStudio, onCloseStudio
 }) {
   const t = useT();
   const [open, setOpen] = useState(null);
@@ -243,6 +244,8 @@ export default function Toolbar({
           </Mb>
 
           <Mb title={'AI' + (channelCount ? '' : ' ·')} open={open} setOpen={setOpen} width={220} tour="menu-ai">
+            <Mi label={t('rs.open')} close={close} onClick={onOpenStudio} />
+            <MSep />
             <Mi label={t('m.aiAssistant')} close={close} onClick={onOpenChat} />
             <Mi label={t('m.aiSettings')} close={close} onClick={onOpenSettings} />
             <MSep />
@@ -261,6 +264,22 @@ export default function Toolbar({
         </nav>
 
         <div className="mb-right" data-tour="rightbar">
+          {/* 写作 ⇄ 研究：常驻双段切换器。研究侧没有「禁用」态——未开文件夹时点了
+              会先调起选目录，选完自动进入（死胡同按钮只会让人找不到入口） */}
+          <div className="view-switch mode-switch" title={t('rs.seg.tip')}>
+            <button
+              className={'btn sm' + (!studioOpen ? ' on' : '')}
+              aria-pressed={!studioOpen}
+              title={t('rs.seg.editTip')}
+              onClick={studioOpen ? onCloseStudio : undefined}
+            >✎ {t('rs.seg.edit')}</button>
+            <button
+              className={'btn sm' + (studioOpen ? ' on' : '')}
+              aria-pressed={studioOpen}
+              title={t('rs.seg.studioTip')}
+              onClick={onOpenStudio}
+            >✦ {t('rs.seg.studio')}</button>
+          </div>
           <LangSwitch lang={lang} setLang={setLang} />
           {/* 切换要 reload：main.jsx 在加载时决定渲染哪棵树，且 reload 才会触发脏标签的 beforeunload 守卫 */}
           <button

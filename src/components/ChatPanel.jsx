@@ -43,7 +43,7 @@ const readPanelRect = () => {
   } catch (e) { return null; }
 };
 
-export default function ChatPanel({ open, onClose, channels, activeChannelId, setActiveChannelId, setChannels = null, onOpenSettings, buildContext, messages, setMessages, inject, onBeforeApply, narrow = false, externalBusy = false, agentEnv = null, agentCfg = null, onAgentApproval = null, onBusyChange = null, scopeKey = '', sessions = null, activeSessionId = '', persistFailed = false, onNewSession = null, onSwitchSession = null, onDeleteSession = null, onForkSession = null }) {
+export default function ChatPanel({ open, onClose, channels, activeChannelId, setActiveChannelId, setChannels = null, onOpenSettings, buildContext, messages, setMessages, inject, onBeforeApply, narrow = false, embedded = false, suggest = null, externalBusy = false, agentEnv = null, agentCfg = null, onAgentApproval = null, onBusyChange = null, scopeKey = '', sessions = null, activeSessionId = '', persistFailed = false, onNewSession = null, onSwitchSession = null, onDeleteSession = null, onForkSession = null }) {
   const t = useT();
   const lang = useLang();
   const [input, setInput] = useState('');
@@ -51,8 +51,8 @@ export default function ChatPanel({ open, onClose, channels, activeChannelId, se
   const [scope, setScope] = useState('selection');
   const [mode, setMode] = useState('chat');   // 'chat' 普通对话 | 'agent' 工具代理
   const [showReasoning, setShowReasoning] = useState({});
-  // 刷新后回到上次的浮窗几何；移动端（narrow）填满容器，不读这份
-  const [savedRect] = useState(() => (narrow ? null : readPanelRect()));
+  // 刷新后回到上次的浮窗几何；移动端（narrow）与研究工作台嵌入（embedded）填满容器，不读这份
+  const [savedRect] = useState(() => (narrow || embedded ? null : readPanelRect()));
   const [pos, setPos] = useState(savedRect ? savedRect.pos : null);      // null=停靠右侧；{x,y}=浮动位置（同样式面板）
   const [width, setWidth] = useState(savedRect ? savedRect.width : null);  // null=默认 360；左缘可拉伸
   const [height, setHeight] = useState(savedRect ? savedRect.height : null);
@@ -87,7 +87,7 @@ export default function ChatPanel({ open, onClose, channels, activeChannelId, se
   // 拖动 / 拉伸时每个 pointermove 都在改 state，落盘做防抖。
   // 停靠（pos=null）也算一种状态：双击标题回停靠后刷新仍是停靠。
   useEffect(() => {
-    if (narrow) return undefined;
+    if (narrow || embedded) return undefined;
     const timer = setTimeout(() => {
       try {
         if (pos || width || height) localStorage.setItem(RECT_KEY, JSON.stringify({ pos, width, height }));
@@ -95,11 +95,11 @@ export default function ChatPanel({ open, onClose, channels, activeChannelId, se
       } catch (e) { /* 存不下只是下次回到默认位置 */ }
     }, 300);
     return () => clearTimeout(timer);
-  }, [narrow, pos, width, height]);
+  }, [narrow, embedded, pos, width, height]);
 
   // 窗口变小后，上次的坐标可能把标题栏推出视口，拖都拖不回来
   useEffect(() => {
-    if (narrow) return undefined;
+    if (narrow || embedded) return undefined;
     const onResize = () => {
       const w = panelRef.current ? panelRef.current.offsetWidth : (width || 360);
       setPos(p => (p ? clampPanelPos(p, w) : p));
@@ -273,9 +273,9 @@ export default function ChatPanel({ open, onClose, channels, activeChannelId, se
   if (!open) return null;
 
   // 拖拽：按下标题栏（按钮除外）浮窗化并跟随指针，双击标题回停靠（同图样式面板）
-  // narrow（移动端嵌入）下不浮窗：面板填满容器，拖动只会让它在 430px 宽里乱跑
+  // narrow（移动端嵌入）与 embedded（研究工作台嵌入）下不浮窗：面板填满容器，拖动只会乱跑
   const startDrag = (e) => {
-    if (narrow || e.button !== 0 || e.target.closest('button')) return;
+    if (narrow || embedded || e.button !== 0 || e.target.closest('button')) return;
     const el = panelRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -292,7 +292,7 @@ export default function ChatPanel({ open, onClose, channels, activeChannelId, se
 
   // 左缘拉伸宽度：右缘保持不动（浮动态同时回移 left）
   const startResize = (e) => {
-    if (narrow || e.button !== 0) return;
+    if (narrow || embedded || e.button !== 0) return;
     const el = panelRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -391,8 +391,11 @@ export default function ChatPanel({ open, onClose, channels, activeChannelId, se
       const { usage, task, raw, answer, incomplete } = await runAgentLoop({
         channel,
         messages: turn,
-        system: agentSystemPrompt({ withTaskTools: plan }) + (plan ? t('agent.planRules') : ''),
-        docHeader: t('ai.agentCtxHeader'),
+        // 工作台嵌入（agentEnv.systemPrompt/docHeader）时由宿主给模式人格与简报头
+        system: agentEnv && agentEnv.systemPrompt
+          ? agentEnv.systemPrompt(plan)
+          : agentSystemPrompt({ withTaskTools: plan }) + (plan ? t('agent.planRules') : ''),
+        docHeader: (agentEnv && agentEnv.docHeader) || t('ai.agentCtxHeader'),
         doc: brief,
         summaryHeader: t('ai.summaryHeader'),
         budget,
@@ -501,9 +504,10 @@ export default function ChatPanel({ open, onClose, channels, activeChannelId, se
     // 发送是用户主动动作：无条件回到底部并恢复跟随（上滚关掉的跟随在这里重新打开）
     stickRef.current = true; holdRef.current = false;
     // 自动发送的注入会带 scope/mode 覆盖（setScope/setMode 要下一拍才生效，不能吃旧闭包值）
-    const useMode = (opts && opts.mode) || mode;
-    if (useMode === 'agent' && agentEnv) return runAgent(q, opts);
-    const useScope = (opts && opts.scope) || scope;
+  const useMode = (opts && opts.mode) || mode;
+  if (useMode === 'agent' && agentEnv) return runAgent(q, opts);
+  // 嵌入工作台的普通对话没有「编辑器选区」语义（编辑器在幕后），全文语境才有意义
+  const useScope = (opts && opts.scope) || (embedded ? 'full' : scope);
     // 重新生成刚截掉这一轮，messages 还是截断前的闭包，历史基线同样要听调用方的
     const prior = (opts && opts.history) || messages;
     // 进异步段前先置忙：buildContext（检索范围走网络）与自动压缩都有长 await 窗口，
@@ -679,8 +683,9 @@ export default function ChatPanel({ open, onClose, channels, activeChannelId, se
           <pre>{b.text}</pre>
           <div className="chat-code-acts">
             <button onClick={() => copy(b.text)}>{t('chat.copy')}</button>
-            {b.tex ? <button onClick={() => applyBlock(b.text, 'replaceSel')}>{t('chat.replaceSel')}</button> : null}
-            {b.tex ? <button onClick={() => applyBlock(b.text, 'replaceDoc')}>{t('chat.replaceDoc')}</button> : null}
+            {/* 嵌入工作台时编辑器在幕后，替换选区/整篇没有意义（代码块本身可复制） */}
+            {!embedded && b.tex ? <button onClick={() => applyBlock(b.text, 'replaceSel')}>{t('chat.replaceSel')}</button> : null}
+            {!embedded && b.tex ? <button onClick={() => applyBlock(b.text, 'replaceDoc')}>{t('chat.replaceDoc')}</button> : null}
             {!b.tex && b.lang ? <span className="cca-lang">{b.lang}</span> : null}
           </div>
         </div>
@@ -698,8 +703,8 @@ export default function ChatPanel({ open, onClose, channels, activeChannelId, se
       role="complementary"
       aria-label={t('m.aiAssistant')}
       ref={panelRef}
-      className={'open' + (narrow ? ' narrow' : '') + (pos ? ' floating' : '')}
-      style={narrow ? {} : {
+      className={'open' + (narrow ? ' narrow' : '') + (embedded ? ' embedded' : '') + (pos ? ' floating' : '')}
+      style={(narrow || embedded) ? {} : {
         ...(width ? { width: width + 'px' } : {}),
         ...(pos ? {
           left: pos.x + 'px', top: pos.y + 'px',
@@ -708,8 +713,8 @@ export default function ChatPanel({ open, onClose, channels, activeChannelId, se
         } : {})
       }}
     >
-      {!narrow && <span className="cp-resize" title={t('chat.resize')} onPointerDown={startResize}></span>}
-      <div className="sp-title" onPointerDown={startDrag} onDoubleClick={narrow ? undefined : () => setPos(null)}>
+      {!narrow && !embedded && <span className="cp-resize" title={t('chat.resize')} onPointerDown={startResize}></span>}
+      <div className="sp-title" onPointerDown={startDrag} onDoubleClick={(narrow || embedded) ? undefined : () => setPos(null)}>
         {!narrow && <span className="sp-drag" title={t('chat.drag')}>⠿</span>}
         <span className="sp-t">{t('chat.title')}</span>
         <span className="cp-head-acts">
@@ -724,7 +729,7 @@ export default function ChatPanel({ open, onClose, channels, activeChannelId, se
                 disabled={busy || compacting || externalBusy}
                 onClick={() => { setMessages([]); setReqUsage(null); setRealUsage(null); setNote(''); setAgentTask(null); }}
               >{lang === 'zh' ? '清' : 'Clr'}</button>
-          {!narrow && <button title={t('chat.close')} onClick={onClose}>✕</button>}
+          {!narrow && !embedded && <button title={t('chat.close')} onClick={onClose}>✕</button>}
         </span>
       </div>
 
@@ -811,9 +816,11 @@ export default function ChatPanel({ open, onClose, channels, activeChannelId, se
           channel ? (
             <div className="chat-empty">
               <div className="chat-suggest-h">{t('chat.try')}</div>
-              {(mode === 'agent' && agentEnv
-                ? [t('agent.sug1'), t('agent.sug2'), t('agent.sug3')]
-                : [t('chat.sug1'), t('chat.sug2'), t('chat.sug3')]
+              {(suggest && suggest.length
+                ? suggest
+                : mode === 'agent' && agentEnv
+                  ? [t('agent.sug1'), t('agent.sug2'), t('agent.sug3')]
+                  : [t('chat.sug1'), t('chat.sug2'), t('chat.sug3')]
               ).map(s => (
                 <button key={s} className="chat-suggest"
                   onClick={() => { setInput('「' + s + '」'); taRef.current && taRef.current.focus(); }}>
@@ -980,14 +987,14 @@ export default function ChatPanel({ open, onClose, channels, activeChannelId, se
                 {AGENT_APPROVALS.map(lv => <option key={lv} value={lv}>{t('agent.lv' + lv[0].toUpperCase() + lv.slice(1))}</option>)}
               </select>
             )
-          ) : (
+          ) : !embedded ? (
             <select className="ct-chip" value={scope} onChange={e => setScope(e.target.value)} title={t('chat.scopeTip')}>
               <option value="selection">{t('chat.scopeSel')}</option>
               <option value="paragraph">{t('chat.scopePara')}</option>
               <option value="full">{t('chat.scopeFull')}</option>
               <option value="retrieve">{t('chat.scopeRag')}</option>
             </select>
-          )}
+          ) : null}
           {agentEnv && (
             <button className={'ct-chip' + (mode === 'agent' ? ' on' : '')}
               disabled={busy || externalBusy || compacting}

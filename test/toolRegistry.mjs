@@ -18,14 +18,15 @@ setLang('zh');
   const names = TOOL_DEFS.map(d => d.name);
   assert.equal(new Set(names).size, names.length, '工具名不得重复');
   for (const d of TOOL_DEFS) {
-    assert.ok(typeof d.descKey === 'string' && d.descKey.startsWith('agent.'), d.name + ' 必须有描述文案键');
+    // 研究工作台的工具（rs.*）与编辑器工具（agent.*）共用一张注册表
+    assert.ok(typeof d.descKey === 'string' && (d.descKey.startsWith('agent.') || d.descKey.startsWith('rs.')), d.name + ' 必须有描述文案键');
     assert.ok(tr('zh', d.descKey).length > 0, d.name + ' 的描述文案必须存在');
     assert.equal(typeof d.mutates, 'boolean');
     assert.equal(typeof d.readOnly, 'boolean');
     // 只有改盘工具需要权限档门槛；读工具若被标成 mutates 会被审核弹窗打断
     for (const k of Object.keys(d.args || {})) assert.ok(/^[a-z_]+$/.test(k), '参数名用下划线小写：' + k);
   }
-  assert.deepEqual([...MUTATING_TOOLS].sort(), ['create_file', 'edit_file', 'insert_text']);
+  assert.deepEqual([...MUTATING_TOOLS].sort(), ['create_file', 'edit_file', 'insert_text', 'save_draft_file']);
   assert.deepEqual([...TASK_TOOLS].sort(), ['set_plan', 'update_plan']);
   assert.ok(toolDef('read_file') && toolDef('nope') === null);
 }
@@ -77,9 +78,22 @@ setLang('zh');
   const s = toolsSchema();
   assert.ok(s.includes('- read_file {path, from_line?, max_lines?}'), '清单里的参数形状来自规格：' + s.split('\n')[1]);
   assert.ok(!s.includes('set_plan'), '默认不向模型宣告计划类动作（要开着计划才列）');
+  assert.ok(!s.includes('kb_search'), '默认不宣告工作台工具');
   const withTask = toolsSchema({ withTaskTools: true });
   assert.ok(withTask.includes('- set_plan {goal, steps}') && withTask.includes('- update_plan {step, status, note?}'));
-  assert.equal(withTask.split('\n').length, TOOL_DEFS.length);
+  // 默认档列 fs + task（studio 工具只在 profile:'studio' 下宣告）
+  assert.equal(withTask.split('\n').length, TOOL_DEFS.filter(d => d.domain !== 'studio').length);
+
+  /* studio 档：fs 只读非编辑器耦合子集 + studio 工具 */
+  const studio = toolsSchema({ profile: 'studio', withWebSearch: true });
+  assert.ok(studio.includes('- kb_search {query, k?}') && studio.includes('- save_draft_file {path, content}'), 'studio 工具在列');
+  assert.ok(studio.includes('- list_files') && studio.includes('- read_file'), 'fs 只读子集保留');
+  for (const hidden of ['read_selection', 'get_diagnostics', 'insert_text', 'edit_file', 'create_file', 'open_file']) {
+    assert.ok(!studio.includes('- ' + hidden), 'studio 档不宣告编辑器耦合/被替代工具：' + hidden);
+  }
+  const noWeb = toolsSchema({ profile: 'studio' });
+  assert.ok(!noWeb.includes('web_search'), '未配置网页搜索时不宣告 web_search');
+  assert.ok(noWeb.includes('- lit_search'), '学术检索免 key，始终在列');
 }
 
 /* ---------- adviceFor：错误码 → 下一步 ---------- */
@@ -90,7 +104,8 @@ setLang('zh');
   assert.equal(adviceFor(''), '');
   // 建议是在执行器之外按错误码拼的，没有上下文可插——文案里出现占位符就会原样露给模型
   for (const code of ['old_not_found', 'old_ambiguous', 'not_open', 'bad_regex', 'regex_unsafe', 'hidden_path',
-    'file_not_found', 'too_large', 'file_exists', 'no_editor', 'missing_arg', 'bad_type', 'arg_too_long', 'bad_args']) {
+    'file_not_found', 'too_large', 'file_exists', 'no_editor', 'missing_arg', 'bad_type', 'arg_too_long', 'bad_args',
+    'outside_whitelist', 'not_configured', 'kb_doc_not_found', 'compile_failed']) {
     assert.ok(adviceFor(code).length > 0, '错误码要有对应建议：' + code);
     assert.ok(!/\{[a-z_]+\}/.test(adviceFor(code)), '建议文案不带占位符：' + code);
   }

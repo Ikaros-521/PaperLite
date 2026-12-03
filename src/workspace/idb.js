@@ -12,17 +12,21 @@ export const DB_NAME = 'paperlite';
 export const DB_VERSION = 1;
 export const STORES = ['chats', 'tasks', 'cases'];
 
-/** 建库：每个 store 都带一个 updatedAt 索引，用于「按时间倒序取前 N 条」与清理 */
-export function openDb(indexedDB) {
+/**
+ * 建库：每个 store 都带一个 updatedAt 索引，用于「按时间倒序取前 N 条」与清理。
+ * openDbAt 是参数化版本，供其他库（知识库 paperlite-kb）复用同一套
+ * 「打不开就当没有持久化」的降级口径，不必各自复制一份。
+ */
+export function openDbAt(indexedDB, name, version, stores) {
   return new Promise((resolve) => {
     if (!indexedDB || typeof indexedDB.open !== 'function') { resolve(null); return; }
     let req;
-    try { req = indexedDB.open(DB_NAME, DB_VERSION); } catch (e) { resolve(null); return; }
+    try { req = indexedDB.open(name, version); } catch (e) { resolve(null); return; }
     req.onupgradeneeded = () => {
       const db = req.result;
-      for (const name of STORES) {
-        if (db.objectStoreNames.contains(name)) continue;
-        const st = db.createObjectStore(name, { keyPath: 'id' });
+      for (const store of stores) {
+        if (db.objectStoreNames.contains(store)) continue;
+        const st = db.createObjectStore(store, { keyPath: 'id' });
         st.createIndex('updatedAt', 'updatedAt');
       }
     };
@@ -31,6 +35,10 @@ export function openDb(indexedDB) {
     req.onsuccess = () => resolve(req.result);
     req.onblocked = () => resolve(null);
   });
+}
+
+export function openDb(indexedDB) {
+  return openDbAt(indexedDB, DB_NAME, DB_VERSION, STORES);
 }
 
 function tx(db, store, mode) {
